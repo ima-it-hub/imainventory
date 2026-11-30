@@ -24,7 +24,13 @@ export function ToastProvider({ children }) {
       duration: Number.isFinite(Number(input?.duration)) ? Number(input.duration) : DEFAULT_DURATION,
     }
 
-    setToasts((current) => [...current.slice(-4), toast])
+    setToasts((current) => {
+      const last = current[current.length - 1]
+      if (last && last.type === toast.type && last.title === toast.title && last.message === toast.message) {
+        return current.map((item) => (item.id === last.id ? { ...item, id: toast.id } : item))
+      }
+      return [...current.slice(-4), toast]
+    })
     return id
   }, [])
 

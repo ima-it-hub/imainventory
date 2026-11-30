@@ -51,6 +51,20 @@ const logisticsStatuses = ['Pending', 'Packing', 'Ready', 'Delivered']
 const orderStatuses = [...logisticsStatuses, 'Cancelled', 'Failed']
 const TRANSFER_PAGE_SIZE = 50
 
+function isIgnorableQrScanError(error) {
+  const message = String(error?.message || error || '').toLowerCase()
+  if (!message) return true
+  return (
+    message.includes('notfoundexception')
+    || message.includes('no qr code')
+    || message.includes('no barcode')
+    || message.includes('not found')
+    || message.includes('no multiformat')
+    || message.includes('qr code parse error')
+    || message.includes('index 0')
+  )
+}
+
 const initialOrders = [
   {
     id: 1,
@@ -240,6 +254,9 @@ function App() {
 
   const scannerRef = useRef(null)
   const qrRef = useRef(null)
+  const selectedWarehouseRef = useRef(selectedWarehouse)
+  const qrCameraErrorShownRef = useRef(false)
+  selectedWarehouseRef.current = selectedWarehouse
 
   useEffect(() => {
     let isMounted = true
@@ -1217,17 +1234,22 @@ function App() {
 
         await searchItems(cleaned)
       },
-      () => {
-        setError('Unable to access the camera or code was not readable. Please retry.')
+      (scanError) => {
+        if (isIgnorableQrScanError(scanError)) return
+        if (qrCameraErrorShownRef.current) return
+        qrCameraErrorShownRef.current = true
+        setError('Unable to access the camera. Please allow camera access and retry.')
       },
     )
 
     scannerRef.current = scanner
 
+    qrCameraErrorShownRef.current = false
     return () => {
       if (scannerRef.current) {
         scannerRef.current.clear().catch(() => {})
       }
+      qrCameraErrorShownRef.current = false
     }
   }, [scannerOpen])
 
@@ -1260,7 +1282,7 @@ function App() {
               customerName: parsed.customerName || 'Order',
               wilaya: parsed.wilaya || '',
               createdAt: parsed.createdAt || '',
-              warehouseName: parsed.warehouseName || selectedWarehouse || '',
+              warehouseName: parsed.warehouseName || selectedWarehouseRef.current || '',
             })
             setSelectedItem(null)
             setError('')
@@ -1270,7 +1292,7 @@ function App() {
 
           const lookupValue = parsed?.sku || parsed?.id || parsed?.itemId || parsed?.value || cleaned
           const encoded = encodeURIComponent(String(lookupValue))
-          const response = await fetch(`${API_URL}/api/items/search?q=${encoded}&warehouse=${encodeURIComponent(selectedWarehouse || 'Main warehouse')}`)
+          const response = await fetch(`${API_URL}/api/items/search?q=${encoded}&warehouse=${encodeURIComponent(selectedWarehouseRef.current || 'Main warehouse')}`)
           const data = await response.json()
           const item = (data.items || [])[0]
 
@@ -1286,7 +1308,7 @@ function App() {
           setError('')
           setResult(null)
         } catch {
-          const response = await fetch(`${API_URL}/api/items/search?q=${encodeURIComponent(cleaned)}&warehouse=${encodeURIComponent(selectedWarehouse || 'Main warehouse')}`)
+          const response = await fetch(`${API_URL}/api/items/search?q=${encodeURIComponent(cleaned)}&warehouse=${encodeURIComponent(selectedWarehouseRef.current || 'Main warehouse')}`)
           const data = await response.json()
           const item = (data.items || [])[0]
 
@@ -1303,18 +1325,23 @@ function App() {
           setResult(null)
         }
       },
-      () => {
-        setError('Unable to access the camera on this page. Please retry.')
+      (scanError) => {
+        if (isIgnorableQrScanError(scanError)) return
+        if (qrCameraErrorShownRef.current) return
+        qrCameraErrorShownRef.current = true
+        setError('Unable to access the camera on this page. Please allow camera access and retry.')
       },
     )
 
     setQrScanScannerReady(true)
+    qrCameraErrorShownRef.current = false
 
     return () => {
       scanner.clear().catch(() => {})
       setQrScanScannerReady(false)
+      qrCameraErrorShownRef.current = false
     }
-  }, [activeView, selectedWarehouse])
+  }, [activeView])
 
   async function searchItems(value = query, { silent = false } = {}) {
     const term = (value || query).trim()

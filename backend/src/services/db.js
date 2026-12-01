@@ -159,7 +159,13 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
   return (rows || []).length;
 }
 
-async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false) {
+function resolveSearchLimit(limit, fallback = 30) {
+  const parsed = Number(limit);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(Math.max(Math.trunc(parsed), 1), 20000);
+}
+
+async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false, limit = 30) {
   const q = `%${String(queryText).trim()}%`;
   const params = [q];
   let warehouseClause = '';
@@ -194,10 +200,46 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     ${warehouseClause}
       ${mismatchClause}
     ORDER BY i.name ASC
-    LIMIT 30;
+    LIMIT ${resolveSearchLimit(limit)};
   `;
 
   return attachWarehouseSkuRows(await query(sql, params));
+}
+
+async function getWarehouseLabelItems(warehouseName) {
+  const trimmedWarehouse = String(warehouseName || '').trim();
+  if (!trimmedWarehouse) return [];
+
+  const sql = `
+    SELECT i.id, i.sku, i.name, i.warehouse_name
+    FROM inventory_items i
+    WHERE TRIM(i.warehouse_name) = $1
+    ORDER BY i.name ASC, i.sku ASC;
+  `;
+
+  return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
+}
+
+async function getMismatchedItemsForWarehouse(warehouseName) {
+  const trimmedWarehouse = String(warehouseName || '').trim();
+  if (!trimmedWarehouse) return [];
+
+  const sql = `
+    SELECT
+      ${INVENTORY_ITEM_SELECT}
+    FROM inventory_items i
+    WHERE TRIM(i.warehouse_name) = $1
+      AND i.current_quantity <> COALESCE((
+        SELECT pc.physical_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0)
+    ORDER BY i.name ASC;
+  `;
+
+  return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
 }
 
 async function getItemById(itemId) {
@@ -221,6 +263,8 @@ module.exports = {
   query,
   syncOdbcToSupabase,
   getItemBySearch,
+  getWarehouseLabelItems,
+  getMismatchedItemsForWarehouse,
   getItemById,
   getSystemQuantityForItem,
   attachWarehouseSku,

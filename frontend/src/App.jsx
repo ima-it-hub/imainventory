@@ -4,12 +4,12 @@ import {
   BarChart3,
   Boxes,
   CalendarRange,
-  Camera,
   ChevronLeft,
   ChevronRight,
   CircleOff,
   ClipboardList,
   Clock3,
+  Download,
   Eye,
   KeyRound,
   Menu,
@@ -57,6 +57,49 @@ function displaySku(item) {
   return item.warehouse_sku || warehouseSkuFor(item.sku, item.warehouse_name)
 }
 
+function isAdminUser(user) {
+  return String(user?.role || '').trim().toLowerCase() === 'admin'
+}
+
+function assignedWarehouseFor(user) {
+  return String(user?.workingWarehouse || '').trim()
+}
+
+function escapeXml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+function downloadExcelWorkbook(filename, sheetName, headers, rows) {
+  const headerRow = `<Row>${headers.map((header) => `<Cell><Data ss:Type="String">${escapeXml(header)}</Data></Cell>`).join('')}</Row>`
+  const dataRows = rows.map((row) => `<Row>${row.map((cell) => {
+    const isNumber = typeof cell === 'number' && Number.isFinite(cell)
+    return `<Cell><Data ss:Type="${isNumber ? 'Number' : 'String'}">${escapeXml(isNumber ? cell : (cell ?? ''))}</Data></Cell>`
+  }).join('')}</Row>`).join('')
+  const xml = `<?xml version="1.0"?>
+<?mso-application progid="Excel.Sheet"?>
+<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
+  <Worksheet ss:Name="${escapeXml(sheetName || 'Sheet1')}">
+    <Table>
+      ${headerRow}
+      ${dataRows}
+    </Table>
+  </Worksheet>
+</Workbook>`
+  const blob = new Blob([xml], { type: 'application/vnd.ms-excel' })
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(url)
+}
+
 function buildItemQrPayload(item) {
   if (!item) return JSON.stringify({ type: 'item', sku: '', id: '' })
   return JSON.stringify({
@@ -80,6 +123,8 @@ async function lookupInventoryFromQr(cleaned, selectedWarehouse) {
     return { order: parsed }
   }
 
+  const warehouseFromQr = String(parsed?.warehouse || '').trim()
+
   const itemId = Number(parsed?.id || parsed?.itemId)
   if (Number.isInteger(itemId) && itemId > 0) {
     const response = await fetch(`${API_URL}/api/items/${itemId}`)
@@ -89,10 +134,13 @@ async function lookupInventoryFromQr(cleaned, selectedWarehouse) {
     }
   }
 
-  const warehouse = String(parsed?.warehouse || selectedWarehouse || '').trim()
   const lookupValue = parsed?.warehouseSku || parsed?.sku || parsed?.value || cleaned
   const params = new URLSearchParams({ q: String(lookupValue) })
-  if (warehouse) params.set('warehouse', warehouse)
+  if (warehouseFromQr) {
+    params.set('warehouse', warehouseFromQr)
+  } else if (!parsed?.warehouseSku && String(selectedWarehouse || '').trim()) {
+    params.set('warehouse', String(selectedWarehouse).trim())
+  }
   const response = await fetch(`${API_URL}/api/items/search?${params.toString()}`)
   const data = await response.json()
   const item = (data.items || [])[0]
@@ -173,14 +221,18 @@ function App() {
   const [users, setUsers] = useState([])
   const [physicalQuantities, setPhysicalQuantities] = useState({})
   const [result, setResult] = useState(null)
-  const [scannerOpen, setScannerOpen] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [exportingMismatched, setExportingMismatched] = useState(false)
+  const [printingWarehouseQrs, setPrintingWarehouseQrs] = useState(false)
   const [qrScanScannerReady, setQrScanScannerReady] = useState(false)
   const [syncingItems, setSyncingItems] = useState(false)
   const [syncingOrders, setSyncingOrders] = useState(false)
   const [syncingTransfers, setSyncingTransfers] = useState(false)
   const [warehouses, setWarehouses] = useState([])
   const [selectedWarehouse, setSelectedWarehouse] = useState('')
+  const isAdmin = isAdminUser(currentUser)
+  const assignedWarehouse = assignedWarehouseFor(currentUser)
+  const canSelectWarehouse = isAdmin
   const [employees, setEmployees] = useState([])
   const authenticatedEmployeeId = employees.find((employee) => {
     const employeeIdValue = String(employee.employee_id || '').trim().toLowerCase()
@@ -302,12 +354,13 @@ function App() {
     createdAt: new Date().toISOString().slice(0, 16),
   })
 
-  const scannerRef = useRef(null)
   const qrRef = useRef(null)
   const selectedWarehouseRef = useRef(selectedWarehouse)
+  const currentUserRef = useRef(currentUser)
   const qrCameraErrorShownRef = useRef(false)
   const qrScanPopupOpenRef = useRef(false)
   selectedWarehouseRef.current = selectedWarehouse
+  currentUserRef.current = currentUser
   qrScanPopupOpenRef.current = qrScanPopupOpen
 
   function closeQrScanPopup() {
@@ -319,7 +372,11 @@ function App() {
 
   function applyQrScannedItem(item) {
     const warehouseName = String(item.warehouse_name || '').trim()
-    if (warehouseName && warehouseName !== String(selectedWarehouseRef.current || '').trim()) {
+    if (
+      isAdminUser(currentUserRef.current)
+      && warehouseName
+      && warehouseName !== String(selectedWarehouseRef.current || '').trim()
+    ) {
       setSelectedWarehouse(warehouseName)
     }
     setSelectedItem(item)
@@ -1287,45 +1344,6 @@ function App() {
   }
 
   useEffect(() => {
-    if (!scannerOpen) return
-
-    const scanner = new Html5QrcodeScanner(
-      'warehouse-scanner',
-      { fps: 10, qrbox: { width: 250, height: 250 }, rememberLastUsedCamera: true },
-      false,
-    )
-
-    scanner.render(
-      async (decodedText) => {
-        setScannerOpen(false)
-        const cleaned = decodedText.trim()
-        const resolved = await lookupInventoryFromQr(cleaned, selectedWarehouseRef.current)
-        if (resolved?.item) {
-          applyQrScannedItem(resolved.item)
-          return
-        }
-        await searchItems(cleaned)
-      },
-      (scanError) => {
-        if (isIgnorableQrScanError(scanError)) return
-        if (qrCameraErrorShownRef.current) return
-        qrCameraErrorShownRef.current = true
-        setError('Unable to access the camera. Please allow camera access and retry.')
-      },
-    )
-
-    scannerRef.current = scanner
-
-    qrCameraErrorShownRef.current = false
-    return () => {
-      if (scannerRef.current) {
-        scannerRef.current.clear().catch(() => {})
-      }
-      qrCameraErrorShownRef.current = false
-    }
-  }, [scannerOpen])
-
-  useEffect(() => {
     if (activeView !== 'qr-scan') {
       setQrScanScannerReady(false)
       return
@@ -1400,7 +1418,11 @@ function App() {
 
   async function searchItems(value = query, { silent = false } = {}) {
     const term = (value || query).trim()
-    const warehouseForQuery = String(selectedWarehouse || '').trim() || 'Main warehouse'
+    const warehouseForQuery = String(
+      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
+        ? assignedWarehouseFor(currentUser)
+        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+    ).trim() || 'Main warehouse'
 
     if (!silent) {
       setLoading(true)
@@ -1428,6 +1450,214 @@ function App() {
       if (!silent) setError(err.message)
     } finally {
       if (!silent) setLoading(false)
+    }
+  }
+
+  async function handleExportMismatchedItems() {
+    const warehouse = String(
+      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
+        ? assignedWarehouseFor(currentUser)
+        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+    ).trim()
+
+    if (!warehouse) {
+      setError('Select a warehouse before exporting not matching items.')
+      return
+    }
+
+    setExportingMismatched(true)
+    setError('')
+
+    try {
+      const params = new URLSearchParams({ warehouse })
+      const response = await fetch(`${API_URL}/api/items/mismatched?${params.toString()}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to export not matching items')
+
+      const mismatchedItems = data.items || []
+      if (!mismatchedItems.length) {
+        toast.success('There are no not matching items for this warehouse.')
+        return
+      }
+
+      const rows = mismatchedItems.map((item) => {
+        const showroom = Number(item.last_showroom_qty ?? 0)
+        const depot = Number(item.last_depot_qty ?? 0)
+        const counted = Number(item.last_counted_qty ?? 0)
+        const resolvedDepot = showroom === 0 && depot === 0 && counted !== 0 ? counted : depot
+        const total = showroom + resolvedDepot
+        const systemQty = Number(item.system_qty ?? 0)
+        return [
+          displaySku(item),
+          item.name || '',
+          systemQty,
+          showroom,
+          resolvedDepot,
+          total,
+          total - systemQty,
+          Number(item.counted_times ?? 0),
+          item.last_counted_employee || '',
+          item.warehouse_name || warehouse,
+        ]
+      })
+
+      const safeWarehouse = warehouse.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()
+      const dateStamp = new Date().toISOString().slice(0, 10)
+      downloadExcelWorkbook(
+        `not-matching-${safeWarehouse || 'warehouse'}-${dateStamp}.xls`,
+        'Not matching',
+        ['SKU', 'Item', 'System', 'Showroom', 'Depot', 'Total', 'Diff', 'Counted', 'Employee', 'Warehouse'],
+        rows,
+      )
+      toast.success(`Exported ${mismatchedItems.length} not matching item${mismatchedItems.length === 1 ? '' : 's'}.`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setExportingMismatched(false)
+    }
+  }
+
+  async function handlePrintWarehouseQrLabels() {
+    const warehouse = String(
+      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
+        ? assignedWarehouseFor(currentUser)
+        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+    ).trim()
+
+    if (!warehouse) {
+      setError('Select a warehouse before printing QR codes.')
+      return
+    }
+
+    setPrintingWarehouseQrs(true)
+    setError('')
+
+    try {
+      const params = new URLSearchParams({ warehouse })
+      const response = await fetch(`${API_URL}/api/items/labels?${params.toString()}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to load warehouse items for printing')
+
+      const labelItems = data.items || []
+      if (!labelItems.length) {
+        toast.success('There are no items to print for this warehouse.')
+        return
+      }
+
+      const confirmed = window.confirm(
+        `Print ${labelItems.length} QR ticket${labelItems.length === 1 ? '' : 's'} (45cm × 35cm) for ${warehouse}?`,
+      )
+      if (!confirmed) return
+
+      const printWindow = window.open('', '_blank', 'width=900,height=700')
+      if (!printWindow) {
+        throw new Error('Your browser blocked the print window. Please allow pop-ups and try again.')
+      }
+
+      const tickets = labelItems.map((item) => {
+        const payload = buildItemQrPayload(item)
+        const qrImage = `https://api.qrserver.com/v1/create-qr-code/?size=1000x1000&data=${encodeURIComponent(payload)}`
+        return `
+          <section class="ticket">
+            <img class="qr" src="${qrImage}" alt="${escapeHtml(displaySku(item))}" />
+            <h1>${escapeHtml(item.name || 'Inventory item')}</h1>
+            <p>SKU: ${escapeHtml(displaySku(item))}</p>
+            <p>${escapeHtml(item.warehouse_name || warehouse)}</p>
+          </section>
+        `
+      }).join('')
+
+      printWindow.document.write(`
+        <!DOCTYPE html>
+        <html>
+          <head>
+            <title>Warehouse QR tickets - ${escapeHtml(warehouse)}</title>
+            <style>
+              * { box-sizing: border-box; }
+              html, body {
+                margin: 0;
+                padding: 0;
+                background: #ffffff;
+                font-family: Arial, sans-serif;
+                color: #0f172a;
+              }
+              @page {
+                size: 45cm 35cm;
+                margin: 0;
+              }
+              .ticket {
+                width: 45cm;
+                height: 35cm;
+                padding: 1.8cm 2cm;
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                text-align: center;
+                page-break-after: always;
+                break-after: page;
+              }
+              .ticket:last-child {
+                page-break-after: auto;
+                break-after: auto;
+              }
+              .qr {
+                width: 22cm;
+                height: 22cm;
+                object-fit: contain;
+              }
+              h1 {
+                margin: 0.8cm 0 0.3cm;
+                font-size: 42pt;
+                line-height: 1.15;
+                max-width: 41cm;
+              }
+              p {
+                margin: 0.15cm 0 0;
+                font-size: 28pt;
+                font-weight: 700;
+                letter-spacing: 0.04em;
+                text-transform: uppercase;
+                color: #334155;
+              }
+            </style>
+          </head>
+          <body>
+            ${tickets}
+            <script>
+              function printWhenReady() {
+                var images = Array.prototype.slice.call(document.images);
+                if (!images.length) {
+                  window.print();
+                  return;
+                }
+                var remaining = images.length;
+                function done() {
+                  if (remaining <= 0) window.print();
+                }
+                images.forEach(function (img) {
+                  if (img.complete) {
+                    remaining -= 1;
+                    done();
+                    return;
+                  }
+                  img.onload = img.onerror = function () {
+                    remaining -= 1;
+                    done();
+                  };
+                });
+              }
+              window.onload = printWhenReady;
+            </script>
+          </body>
+        </html>
+      `)
+      printWindow.document.close()
+      toast.success(`Prepared ${labelItems.length} QR ticket${labelItems.length === 1 ? '' : 's'} for printing.`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setPrintingWarehouseQrs(false)
     }
   }
 
@@ -1468,7 +1698,11 @@ function App() {
       setCurrentUser(nextUser)
       setAllowedPages(nextUser.allowedPages || [])
       if (nextUser.workingWarehouse) {
-        setSelectedWarehouse((current) => String(current || '').trim() || nextUser.workingWarehouse)
+        if (isAdminUser(nextUser)) {
+          setSelectedWarehouse((current) => String(current || '').trim() || nextUser.workingWarehouse)
+        } else {
+          setSelectedWarehouse(nextUser.workingWarehouse)
+        }
       }
       setIsAuthenticated(true)
       setActiveView(nextUser.role === 'admin' ? 'inventory' : nextUser.allowedPages?.[0] || 'inventory')
@@ -1509,7 +1743,11 @@ function App() {
         setCurrentUser({ ...data.user, sessionToken: currentUser.sessionToken })
         setAllowedPages(data.user.allowedPages || [])
         if (data.user.workingWarehouse) {
-          setSelectedWarehouse((current) => String(current || '').trim() || data.user.workingWarehouse)
+          if (isAdminUser(data.user)) {
+            setSelectedWarehouse((current) => String(current || '').trim() || data.user.workingWarehouse)
+          } else {
+            setSelectedWarehouse(data.user.workingWarehouse)
+          }
         }
       }
 
@@ -1543,27 +1781,34 @@ function App() {
         const list = (data.warehouses || [])
           .map((value) => String(value).trim())
           .filter((value) => value && value.toLowerCase() !== 'main warehouse')
-        const preferredWarehouse = String(currentUser?.workingWarehouse || '').trim()
-        const preferredAllowed = preferredWarehouse && preferredWarehouse.toLowerCase() !== 'main warehouse'
-          ? preferredWarehouse
-          : (list[0] || '')
         setWarehouses(list)
-        setSelectedWarehouse((current) => {
-          const currentValue = String(current || '').trim()
-          if (currentValue && currentValue.toLowerCase() !== 'main warehouse' && list.includes(currentValue)) {
-            return currentValue
-          }
-          return preferredAllowed
-        })
       } catch (err) {
         setWarehouses([])
-        setSelectedWarehouse('')
         setError(err.message)
       }
     }
 
     fetchWarehouses()
   }, [])
+
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser) return
+
+    const assigned = assignedWarehouseFor(currentUser)
+    if (!isAdminUser(currentUser) && assigned) {
+      setSelectedWarehouse(assigned)
+      return
+    }
+
+    setSelectedWarehouse((current) => {
+      const currentValue = String(current || '').trim()
+      if (currentValue && currentValue.toLowerCase() !== 'main warehouse' && (!warehouses.length || warehouses.includes(currentValue))) {
+        return currentValue
+      }
+      if (assigned && assigned.toLowerCase() !== 'main warehouse') return assigned
+      return warehouses[0] || currentValue || ''
+    })
+  }, [isAuthenticated, currentUser, warehouses])
 
   useEffect(() => {
     if (!isAuthenticated) return
@@ -2080,7 +2325,11 @@ function App() {
         setQrScanDepotQty(String(data.depot_qty ?? depotQuantity))
       }
       setResult(data)
-      await searchItems('')
+      const countedWarehouse = String(item.warehouse_name || '').trim().toLowerCase()
+      const listWarehouse = String(selectedWarehouse || assignedWarehouseFor(currentUser) || '').trim().toLowerCase()
+      if (!countedWarehouse || countedWarehouse === listWarehouse) {
+        await searchItems('')
+      }
       setAuditHistoryRevision((current) => current + 1)
       if (data.status === 'MATCH') {
         playTone('success')
@@ -2369,15 +2618,21 @@ function App() {
 
               {activeView === 'inventory' || activeView === 'logistics' || activeView === 'status-dashboard' || activeView === 'transfer' || activeView === 'demand-transfer' || activeView === 'vente-ratee' || activeView === 'qr-scan' || activeView === 'schedule' ? (
                 <div className="header-actions hidden items-center gap-3 md:flex">
-                  <select
-                    value={selectedWarehouse}
-                    onChange={(e) => setSelectedWarehouse(String(e.target.value).trim())}
-                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none ring-0 transition focus:border-sky-500 focus:shadow-sm"
-                  >
-                    {warehouses.length ? warehouses.map((warehouse) => (
-                      <option key={warehouse} value={warehouse}>{warehouse}</option>
-                    )) : <option value="">Select warehouse</option>}
-                  </select>
+                  {canSelectWarehouse ? (
+                    <select
+                      value={selectedWarehouse}
+                      onChange={(e) => setSelectedWarehouse(String(e.target.value).trim())}
+                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none ring-0 transition focus:border-sky-500 focus:shadow-sm"
+                    >
+                      {warehouses.length ? warehouses.map((warehouse) => (
+                        <option key={warehouse} value={warehouse}>{warehouse}</option>
+                      )) : <option value="">Select warehouse</option>}
+                    </select>
+                  ) : (
+                    <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
+                      {assignedWarehouse || selectedWarehouse || 'No warehouse assigned'}
+                    </div>
+                  )}
 
                   {activeView === 'inventory' ? (
                     <button
@@ -2462,7 +2717,7 @@ function App() {
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                     <div id="qr-scan-target" className="min-h-[360px] w-full" />
                   </div>
-                  <p className="text-sm text-slate-500">Scan an item QR code to enter showroom and depot quantities.</p>
+                  <p className="text-sm text-slate-500">Scan an item QR from any warehouse to enter its showroom and depot quantities.</p>
                 </section>
                 {qrScanPopupOpen && selectedItem ? (
                   <div
@@ -2484,6 +2739,7 @@ function App() {
                           <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Scanned item</p>
                           <h2 id="qr-scanned-item-title" className="mt-1 text-lg font-bold text-slate-900">{selectedItem.name}</h2>
                           <p className="text-sm text-slate-600">SKU: {displaySku(selectedItem)}</p>
+                          <p className="text-sm text-slate-600">Warehouse: {selectedItem.warehouse_name || '—'}</p>
                         </div>
                         <button
                           type="button"
@@ -2890,14 +3146,26 @@ function App() {
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => setScannerOpen(true)}
-                        className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow hover:bg-slate-800"
-                      >
-                        <Camera className="h-4 w-4" />
-                        Scan QR/Barcode
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handlePrintWarehouseQrLabels}
+                          disabled={printingWarehouseQrs || !selectedWarehouse}
+                          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {printingWarehouseQrs ? <RefreshCcw className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
+                          {printingWarehouseQrs ? 'Preparing QR tickets...' : 'Print warehouse QRs'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleExportMismatchedItems}
+                          disabled={exportingMismatched || !selectedWarehouse}
+                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {exportingMismatched ? <RefreshCcw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                          {exportingMismatched ? 'Exporting...' : 'Export not matching'}
+                        </button>
+                      </div>
                     </div>
 
                     <div className="flex flex-col gap-3 md:flex-row">
@@ -2926,12 +3194,6 @@ function App() {
                         Search
                       </button>
                     </div>
-
-                    {scannerOpen ? (
-                      <div className="mt-4 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-3">
-                        <div id="warehouse-scanner" className="min-h-[250px] w-full" />
-                      </div>
-                    ) : null}
 
                     <div className="mt-5 max-h-[50vh] min-h-[260px] overflow-auto border border-slate-200 sm:max-h-[52vh] lg:max-h-[58vh]">
                       <table className="w-full min-w-[960px] table-fixed border-collapse text-[14px]">

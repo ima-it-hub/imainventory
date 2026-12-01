@@ -6,6 +6,8 @@ const { v2: cloudinary } = require('cloudinary');
 const {
   query,
   getItemBySearch,
+  getWarehouseLabelItems,
+  getMismatchedItemsForWarehouse,
   getItemById,
   getSystemQuantityForItem,
   syncOdbcToSupabase,
@@ -157,13 +159,14 @@ app.get('/api/items', async (req, res) => {
     const q = String(req.query.q || '').trim();
     const warehouse = String(req.query.warehouse || '').trim();
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
+    const limit = req.query.limit;
 
     if (!q && !warehouse) {
       const rows = attachWarehouseSkuRows(await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;'));
       return res.json({ items: rows, count: rows.length, warehouse: warehouse || null, query: q || '' });
     }
 
-    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly);
+    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, limit);
     res.json({ items, count: items.length, warehouse: warehouse || null, query: q || '' });
   } catch (error) {
     console.error('Items fetch error:', error);
@@ -176,17 +179,48 @@ app.get('/api/items/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
     const warehouse = String(req.query.warehouse || '').trim();
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
+    const limit = req.query.limit;
 
     if (!q && !warehouse) {
       const rows = attachWarehouseSkuRows(await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;'));
       return res.json({ items: rows, count: rows.length, query: q, warehouse });
     }
 
-    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly);
+    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, limit);
     res.json({ items, count: items.length, query: q, warehouse });
   } catch (error) {
     console.error('Search error:', error);
     res.status(500).json({ error: 'Unable to search inventory items', details: error.message });
+  }
+});
+
+app.get('/api/items/labels', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required to print item QR codes.' });
+    }
+
+    const items = await getWarehouseLabelItems(warehouse);
+    res.json({ items, count: items.length, warehouse });
+  } catch (error) {
+    console.error('Warehouse label items fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch warehouse items for QR printing', details: error.message });
+  }
+});
+
+app.get('/api/items/mismatched', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required to export not matching items.' });
+    }
+
+    const items = await getMismatchedItemsForWarehouse(warehouse);
+    res.json({ items, count: items.length, warehouse });
+  } catch (error) {
+    console.error('Mismatched items fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch not matching items', details: error.message });
   }
 });
 

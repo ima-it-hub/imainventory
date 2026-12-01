@@ -49,6 +49,8 @@ async function initializeDatabase() {
       employee_id VARCHAR(100),
       notes TEXT,
       physical_quantity INTEGER NOT NULL,
+      showroom_quantity INTEGER NOT NULL DEFAULT 0,
+      depot_quantity INTEGER NOT NULL DEFAULT 0,
       expected_quantity INTEGER NOT NULL,
       difference_quantity INTEGER NOT NULL,
       status VARCHAR(30) NOT NULL,
@@ -316,6 +318,21 @@ async function initializeDatabase() {
   `);
   await query(auditTable);
   await query(physicalCountsTable);
+  await query(`
+    ALTER TABLE physical_counts
+    ADD COLUMN IF NOT EXISTS showroom_quantity INTEGER NOT NULL DEFAULT 0;
+  `);
+  await query(`
+    ALTER TABLE physical_counts
+    ADD COLUMN IF NOT EXISTS depot_quantity INTEGER NOT NULL DEFAULT 0;
+  `);
+  await query(`
+    UPDATE physical_counts
+    SET depot_quantity = physical_quantity
+    WHERE COALESCE(showroom_quantity, 0) = 0
+      AND COALESCE(depot_quantity, 0) = 0
+      AND COALESCE(physical_quantity, 0) <> 0;
+  `);
   await query(driversTable);
   await query(deliveryScheduleTable);
   await query('ALTER TABLE delivery_schedule ADD COLUMN IF NOT EXISTS warehouse_name VARCHAR(255);');

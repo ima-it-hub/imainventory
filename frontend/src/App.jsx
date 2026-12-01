@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import { Html5QrcodeScanner } from 'html5-qrcode'
 import { QRCodeSVG } from 'qrcode.react'
+import { warehouseSkuFor } from './lib/warehouseSku'
 import LogisticsOrders from './components/LogisticsOrders'
 import OrderStatusDashboard from './components/OrderStatusDashboard'
 import DriversManagement from './components/DriversManagement'
@@ -50,6 +51,53 @@ const AUTH_SESSION_KEY = 'inventory-auth-session'
 const logisticsStatuses = ['Pending', 'Packing', 'Ready', 'Delivered']
 const orderStatuses = [...logisticsStatuses, 'Cancelled', 'Failed']
 const TRANSFER_PAGE_SIZE = 50
+
+function displaySku(item) {
+  if (!item) return ''
+  return item.warehouse_sku || warehouseSkuFor(item.sku, item.warehouse_name)
+}
+
+function buildItemQrPayload(item) {
+  if (!item) return JSON.stringify({ type: 'item', sku: '', id: '' })
+  return JSON.stringify({
+    type: 'item',
+    id: item.id,
+    sku: item.sku,
+    warehouseSku: displaySku(item),
+    warehouse: item.warehouse_name || '',
+  })
+}
+
+async function lookupInventoryFromQr(cleaned, selectedWarehouse) {
+  let parsed = null
+  try {
+    parsed = JSON.parse(cleaned)
+  } catch {
+    parsed = null
+  }
+
+  if (parsed?.type === 'order') {
+    return { order: parsed }
+  }
+
+  const itemId = Number(parsed?.id || parsed?.itemId)
+  if (Number.isInteger(itemId) && itemId > 0) {
+    const response = await fetch(`${API_URL}/api/items/${itemId}`)
+    if (response.ok) {
+      const item = await response.json()
+      if (item?.id) return { item }
+    }
+  }
+
+  const warehouse = String(parsed?.warehouse || selectedWarehouse || '').trim()
+  const lookupValue = parsed?.warehouseSku || parsed?.sku || parsed?.value || cleaned
+  const params = new URLSearchParams({ q: String(lookupValue) })
+  if (warehouse) params.set('warehouse', warehouse)
+  const response = await fetch(`${API_URL}/api/items/search?${params.toString()}`)
+  const data = await response.json()
+  const item = (data.items || [])[0]
+  return item ? { item } : {}
+}
 
 function isIgnorableQrScanError(error) {
   const message = String(error?.message || error || '').toLowerCase()
@@ -96,7 +144,9 @@ function App() {
   const [auditHistoryLoading, setAuditHistoryLoading] = useState(false)
   const [auditHistoryError, setAuditHistoryError] = useState('')
   const [auditHistoryRevision, setAuditHistoryRevision] = useState(0)
-  const [qrScanQuantity, setQrScanQuantity] = useState('')
+  const [qrScanShowroomQty, setQrScanShowroomQty] = useState('')
+  const [qrScanPopupOpen, setQrScanPopupOpen] = useState(false)
+  const [qrScanDepotQty, setQrScanDepotQty] = useState('')
   const [pendingOrderDetails, setPendingOrderDetails] = useState(null)
   const [currentUser, setCurrentUser] = useState(() => {
     try {
@@ -256,7 +306,35 @@ function App() {
   const qrRef = useRef(null)
   const selectedWarehouseRef = useRef(selectedWarehouse)
   const qrCameraErrorShownRef = useRef(false)
+  const qrScanPopupOpenRef = useRef(false)
   selectedWarehouseRef.current = selectedWarehouse
+  qrScanPopupOpenRef.current = qrScanPopupOpen
+
+  function closeQrScanPopup() {
+    setQrScanPopupOpen(false)
+    setSelectedItem(null)
+    setQrScanShowroomQty('')
+    setQrScanDepotQty('')
+  }
+
+  function applyQrScannedItem(item) {
+    const warehouseName = String(item.warehouse_name || '').trim()
+    if (warehouseName && warehouseName !== String(selectedWarehouseRef.current || '').trim()) {
+      setSelectedWarehouse(warehouseName)
+    }
+    setSelectedItem(item)
+    setQrScanShowroomQty(String(item.last_showroom_qty ?? 0))
+    setQrScanDepotQty(String(
+      Number(item.last_showroom_qty ?? 0) === 0
+        && Number(item.last_depot_qty ?? 0) === 0
+        && Number(item.last_counted_qty ?? 0) !== 0
+        ? item.last_counted_qty
+        : (item.last_depot_qty ?? 0),
+    ))
+    setError('')
+    setResult(null)
+    setQrScanPopupOpen(true)
+  }
 
   useEffect(() => {
     let isMounted = true
@@ -782,7 +860,8 @@ function App() {
     }
 
     const printedTitle = escapeHtml(selectedItem.name || 'Inventory item')
-    const printedSku = escapeHtml(selectedItem.sku || '')
+    const printedSku = escapeHtml(displaySku(selectedItem))
+    const printedWarehouse = escapeHtml(selectedItem.warehouse_name || '')
 
     printWindow.document.write(`
       <!DOCTYPE html>
@@ -837,6 +916,7 @@ function App() {
             ${qrMarkup}
             <h2>${printedTitle}</h2>
             <p>SKU: ${printedSku}</p>
+            ${printedWarehouse ? `<p>${printedWarehouse}</p>` : ''}
           </div>
           <script>
             window.onload = function () {
@@ -1219,19 +1299,11 @@ function App() {
       async (decodedText) => {
         setScannerOpen(false)
         const cleaned = decodedText.trim()
-
-        try {
-          const parsed = JSON.parse(cleaned)
-          const item = parsed?.sku || parsed?.id ? parsed : null
-          if (item && item.sku) {
-            setSelectedItem({ id: item.id, sku: item.sku, name: item.name || item.sku, current_quantity: item.system_qty || 0 })
-            setResult(null)
-            return
-          }
-        } catch {
-          // fallback to search by scanned value
+        const resolved = await lookupInventoryFromQr(cleaned, selectedWarehouseRef.current)
+        if (resolved?.item) {
+          applyQrScannedItem(resolved.item)
+          return
         }
-
         await searchItems(cleaned)
       },
       (scanError) => {
@@ -1267,6 +1339,7 @@ function App() {
 
     scanner.render(
       async (decodedText) => {
+        if (qrScanPopupOpenRef.current) return
         const cleaned = String(decodedText || '').trim()
         if (!cleaned) {
           setError('No QR code content was detected.')
@@ -1274,8 +1347,9 @@ function App() {
         }
 
         try {
-          const parsed = JSON.parse(cleaned)
-          if (parsed?.type === 'order') {
+          const resolved = await lookupInventoryFromQr(cleaned, selectedWarehouseRef.current)
+          if (resolved?.order) {
+            const parsed = resolved.order
             setPendingOrderDetails({
               id: parsed.id,
               orderNumber: parsed.orderNumber || String(parsed.id || ''),
@@ -1290,39 +1364,20 @@ function App() {
             return
           }
 
-          const lookupValue = parsed?.sku || parsed?.id || parsed?.itemId || parsed?.value || cleaned
-          const encoded = encodeURIComponent(String(lookupValue))
-          const response = await fetch(`${API_URL}/api/items/search?q=${encoded}&warehouse=${encodeURIComponent(selectedWarehouseRef.current || 'Main warehouse')}`)
-          const data = await response.json()
-          const item = (data.items || [])[0]
-
-          if (!item) {
+          if (!resolved?.item) {
             setSelectedItem(null)
-            setQrScanQuantity('')
+            setQrScanShowroomQty('')
+            setQrScanDepotQty('')
             setError('This QR code does not match any item in the database.')
             return
           }
 
-          setSelectedItem(item)
-          setQrScanQuantity(String(item.last_counted_qty ?? 0))
-          setError('')
-          setResult(null)
+          applyQrScannedItem(resolved.item)
         } catch {
-          const response = await fetch(`${API_URL}/api/items/search?q=${encodeURIComponent(cleaned)}&warehouse=${encodeURIComponent(selectedWarehouseRef.current || 'Main warehouse')}`)
-          const data = await response.json()
-          const item = (data.items || [])[0]
-
-          if (!item) {
-            setSelectedItem(null)
-            setQrScanQuantity('')
-            setError('This QR code does not match any item in the database.')
-            return
-          }
-
-          setSelectedItem(item)
-          setQrScanQuantity(String(item.last_counted_qty ?? 0))
-          setError('')
-          setResult(null)
+          setSelectedItem(null)
+          setQrScanShowroomQty('')
+          setQrScanDepotQty('')
+          setError('This QR code does not match any item in the database.')
         }
       },
       (scanError) => {
@@ -1362,7 +1417,13 @@ function App() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Search failed')
       setItems(data.items || [])
-      if (!term && !silent) setSelectedItem(null)
+      if (!term && !silent) {
+        setSelectedItem((current) => {
+          const currentWarehouse = String(current?.warehouse_name || '').trim()
+          if (currentWarehouse && currentWarehouse === warehouseForQuery) return current
+          return null
+        })
+      }
     } catch (err) {
       if (!silent) setError(err.message)
     } finally {
@@ -1952,14 +2013,23 @@ function App() {
     }
   }
 
-  async function handleReconcile(item, quantity) {
-    if (!item || quantity === '' || quantity === null || quantity === undefined) {
-      setError('Choose an item and enter the physical quantity before reconciling.')
+  function parseCountPart(value) {
+    if (value === '' || value === null || value === undefined) return 0
+    const quantity = Number(value)
+    if (!Number.isInteger(quantity) || quantity < 0) return NaN
+    return quantity
+  }
+
+  async function handleReconcile(item, showroomQty, depotQty, options = {}) {
+    if (!item) {
+      setError('Choose an item and enter the showroom and depot quantities before reconciling.')
       return
     }
 
-    if (!Number.isInteger(Number(quantity)) || Number(quantity) < 0) {
-      setError('Physical quantity must be a whole number greater than or equal to zero.')
+    const showroomQuantity = parseCountPart(showroomQty)
+    const depotQuantity = parseCountPart(depotQty)
+    if (!Number.isInteger(showroomQuantity) || !Number.isInteger(depotQuantity)) {
+      setError('Showroom and depot quantities must be whole numbers greater than or equal to zero.')
       return
     }
 
@@ -1977,7 +2047,8 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           item_id: item.id,
-          physical_qty: Number(quantity),
+          showroom_qty: showroomQuantity,
+          depot_qty: depotQuantity,
           employee_id: authenticatedEmployeeId,
           notes: '',
         }),
@@ -1986,14 +2057,28 @@ function App() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Reconciliation failed')
 
-      setSelectedItem((current) => ({
-        ...(current || {}),
-        id: current?.id || item.id,
-        system_qty: Number(data.expected ?? current?.system_qty ?? 0),
-        last_counted_qty: Number(data.counted ?? current?.last_counted_qty ?? 0),
-        counted_times: Number(current?.counted_times ?? 0) + 1,
+      setPhysicalQuantities((current) => ({
+        ...current,
+        [item.id]: {
+          showroom: String(data.showroom_qty ?? showroomQuantity),
+          depot: String(data.depot_qty ?? depotQuantity),
+        },
       }))
-      setPhysicalQuantities((current) => ({ ...current, [item.id]: String(data.counted ?? 0) }))
+      if (options.closeQrPopup) {
+        closeQrScanPopup()
+      } else {
+        setSelectedItem((current) => ({
+          ...(current || {}),
+          id: current?.id || item.id,
+          system_qty: Number(data.expected ?? current?.system_qty ?? 0),
+          last_counted_qty: Number(data.counted ?? current?.last_counted_qty ?? 0),
+          last_showroom_qty: Number(data.showroom_qty ?? showroomQuantity),
+          last_depot_qty: Number(data.depot_qty ?? depotQuantity),
+          counted_times: Number(current?.counted_times ?? 0) + 1,
+        }))
+        setQrScanShowroomQty(String(data.showroom_qty ?? showroomQuantity))
+        setQrScanDepotQty(String(data.depot_qty ?? depotQuantity))
+      }
       setResult(data)
       await searchItems('')
       setAuditHistoryRevision((current) => current + 1)
@@ -2026,7 +2111,7 @@ function App() {
     oscillator.stop(audio.currentTime + (type === 'success' ? 0.18 : 0.35))
   }
 
-  const qrValue = selectedItem ? JSON.stringify({ sku: selectedItem.sku, id: selectedItem.id }) : '{"sku":"","id":""}'
+  const qrValue = buildItemQrPayload(selectedItem)
 
   const orderWilayaOptions = [...new Set(
     orders
@@ -2374,52 +2459,83 @@ function App() {
                     </div>
                   </div>
 
-                  <div className="grid gap-4 lg:grid-cols-[1.2fr_0.8fr]">
-                    <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
-                      <div id="qr-scan-target" className="min-h-[300px] w-full" />
-                    </div>
-
-                    <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                      <div className="mb-3 text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Scanned item</div>
-                      {selectedItem ? (
-                        <div className="space-y-3">
-                          <div>
-                            <div className="text-lg font-black text-slate-900">{selectedItem.name}</div>
-                            <div className="text-sm text-slate-600">SKU: {selectedItem.sku}</div>
-                          </div>
-
-                          <label className="block text-sm font-medium text-slate-700">
-                            Physical quantity
-                            <input
-                              type="number"
-                              min="0"
-                              step="1"
-                              value={qrScanQuantity}
-                              onChange={(e) => setQrScanQuantity(e.target.value)}
-                              className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
-                            />
-                          </label>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (!selectedItem) return
-                              handleReconcile(selectedItem, qrScanQuantity)
-                            }}
-                            disabled={loading || !selectedItem}
-                            className="w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
-                          >
-                            Save physical quantity
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-sm text-slate-500">
-                          Scan an item QR code to start the count.
-                        </div>
-                      )}
-                    </div>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
+                    <div id="qr-scan-target" className="min-h-[360px] w-full" />
                   </div>
+                  <p className="text-sm text-slate-500">Scan an item QR code to enter showroom and depot quantities.</p>
                 </section>
+                {qrScanPopupOpen && selectedItem ? (
+                  <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-4"
+                    onClick={closeQrScanPopup}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape') closeQrScanPopup()
+                    }}
+                  >
+                    <section
+                      role="dialog"
+                      aria-modal="true"
+                      aria-labelledby="qr-scanned-item-title"
+                      className="w-full max-w-md border border-slate-200 bg-white shadow-2xl"
+                      onClick={(event) => event.stopPropagation()}
+                    >
+                      <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
+                        <div>
+                          <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Scanned item</p>
+                          <h2 id="qr-scanned-item-title" className="mt-1 text-lg font-bold text-slate-900">{selectedItem.name}</h2>
+                          <p className="text-sm text-slate-600">SKU: {displaySku(selectedItem)}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={closeQrScanPopup}
+                          className="inline-flex h-9 w-9 items-center justify-center border border-slate-200 text-slate-600 hover:bg-slate-100"
+                          aria-label="Close scanned item"
+                        >
+                          <X className="h-4 w-4" />
+                        </button>
+                      </header>
+                      <div className="space-y-3 p-5">
+                        <label className="block text-sm font-medium text-slate-700">
+                          Showroom quantity
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={qrScanShowroomQty}
+                            onChange={(e) => setQrScanShowroomQty(e.target.value)}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
+                          />
+                        </label>
+                        <label className="block text-sm font-medium text-slate-700">
+                          Depot quantity
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            value={qrScanDepotQty}
+                            onChange={(e) => setQrScanDepotQty(e.target.value)}
+                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
+                          />
+                        </label>
+                        <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700">
+                          <span className="font-medium text-slate-500">Total physical</span>
+                          <span className="ml-2 text-lg font-black text-slate-900">
+                            {(Number.isInteger(parseCountPart(qrScanShowroomQty)) ? parseCountPart(qrScanShowroomQty) : 0)
+                              + (Number.isInteger(parseCountPart(qrScanDepotQty)) ? parseCountPart(qrScanDepotQty) : 0)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })}
+                          disabled={loading}
+                          className="w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          Save physical quantity
+                        </button>
+                      </div>
+                    </section>
+                  </div>
+                ) : null}
                 {pendingOrderDetails && (
                   <OrderDetailsDialog
                     key={pendingOrderDetails.orderNumber || pendingOrderDetails.id}
@@ -2744,7 +2860,7 @@ function App() {
                   <div className="summary-card accent-amber rounded-xl border border-slate-200 bg-white p-4 shadow-none">
                     <span className="summary-label">Selected item</span>
                     <strong>{selectedItem ? selectedItem.name : 'None'}</strong>
-                    <small>{selectedItem ? `SKU: ${selectedItem.sku}` : 'Choose an item'}</small>
+                    <small>{selectedItem ? `SKU: ${displaySku(selectedItem)}` : 'Choose an item'}</small>
                   </div>
                   <div className="summary-card accent-emerald rounded-xl border border-slate-200 bg-white p-4 shadow-none">
                     <span className="summary-label">Status</span>
@@ -2817,28 +2933,52 @@ function App() {
                       </div>
                     ) : null}
 
-                    <div className="mt-5 w-full overflow-hidden border border-slate-200">
-                      <div className="grid w-full grid-cols-[2.1fr_0.9fr_0.7fr_0.8fr_0.7fr_0.8fr_1fr_0.5fr] gap-3 bg-slate-100 px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                        <span>Item</span>
-                        <span>SKU</span>
-                        <span>System</span>
-                        <span>Physical</span>
-                        <span>Diff</span>
-                        <span>Counted</span>
-                        <span>employee</span>
-                        <span>Act</span>
-                      </div>
-
-                      <div className="max-h-[50vh] min-h-[260px] overflow-y-auto sm:max-h-[52vh] lg:max-h-[58vh]">
+                    <div className="mt-5 max-h-[50vh] min-h-[260px] overflow-auto border border-slate-200 sm:max-h-[52vh] lg:max-h-[58vh]">
+                      <table className="w-full min-w-[960px] table-fixed border-collapse text-[14px]">
+                        <colgroup>
+                          <col className="w-[7%]" />
+                          <col className="w-[32%]" />
+                          <col className="w-[7%]" />
+                          <col className="w-[9%]" />
+                          <col className="w-[9%]" />
+                          <col className="w-[7%]" />
+                          <col className="w-[7%]" />
+                          <col className="w-[7%]" />
+                          <col className="w-[10%]" />
+                          <col className="w-[5%]" />
+                        </colgroup>
+                        <thead className="sticky top-0 z-10 bg-slate-100">
+                          <tr className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
+                            <th className="px-3 py-3 text-left">SKU</th>
+                            <th className="px-3 py-3 text-left">Item</th>
+                            <th className="px-2 py-3 text-right">System</th>
+                            <th className="px-2 py-3 text-right">Showroom</th>
+                            <th className="px-2 py-3 text-right">Depot</th>
+                            <th className="px-2 py-3 text-right">Total</th>
+                            <th className="px-2 py-3 text-right">Diff</th>
+                            <th className="px-2 py-3 text-right">Counted</th>
+                            <th className="px-2 py-3 text-left">Employee</th>
+                            <th className="px-2 py-3 text-center">Act</th>
+                          </tr>
+                        </thead>
+                        <tbody>
                         {items.length ? items.map((item) => {
-                          const physicalValue = physicalQuantities[item.id] ?? String(item.last_counted_qty ?? 0)
-                          const physical = Number(physicalValue || 0)
+                          const savedParts = physicalQuantities[item.id]
+                          const fallbackShowroom = Number(item.last_showroom_qty ?? 0)
+                          const fallbackDepot = Number(item.last_depot_qty ?? 0)
+                          const fallbackTotal = Number(item.last_counted_qty ?? 0)
+                          const defaultDepot = fallbackShowroom === 0 && fallbackDepot === 0 && fallbackTotal !== 0
+                            ? fallbackTotal
+                            : fallbackDepot
+                          const showroomValue = (savedParts && typeof savedParts === 'object' ? savedParts.showroom : null) ?? String(fallbackShowroom)
+                          const depotValue = (savedParts && typeof savedParts === 'object' ? savedParts.depot : null) ?? String(defaultDepot)
+                          const physical = (Number(showroomValue) || 0) + (Number(depotValue) || 0)
                           const systemQty = Number(item.system_qty ?? 0)
                           const diff = physical - systemQty
-                          const diffClass = diff !== 0 ? 'text-red-600 font-bold' : 'text-slate-700'
+                          const diffClass = diff !== 0 ? 'px-2 py-2 text-right tabular-nums font-bold text-red-600' : 'px-2 py-2 text-right tabular-nums text-slate-700'
 
                           return (
-                            <div
+                            <tr
                               key={item.id}
                               onClick={() => {
                                 setSelectedItem(item)
@@ -2855,50 +2995,81 @@ function App() {
                               }}
                               tabIndex={0}
                               aria-label={`View audit log and QR code for ${item.name}`}
-                              className={`grid w-full grid-cols-[2.1fr_0.9fr_0.7fr_0.8fr_0.7fr_0.8fr_1fr_0.5fr] gap-3 border-t border-slate-200 bg-white px-4 py-3 text-left text-[14px] transition hover:bg-sky-50 ${selectedItem?.id === item.id ? 'bg-sky-50' : ''}`}
+                              className={`cursor-pointer border-t border-slate-200 bg-white hover:bg-sky-50 ${selectedItem?.id === item.id ? 'bg-sky-50' : ''}`}
                             >
-                              <span className="font-medium text-slate-800">{item.name}</span>
-                              <span className="text-slate-600">{item.sku}</span>
-                              <span className="text-slate-700">{systemQty}</span>
-                              <input
-                                type="number"
-                                min="0"
-                                step="1"
-                                value={physicalValue}
-                                onChange={(e) => setPhysicalQuantities((current) => ({ ...current, [item.id]: e.target.value }))}
-                                onClick={(e) => e.stopPropagation()}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault()
+                              <td className="px-3 py-2 text-slate-600">{displaySku(item)}</td>
+                              <td className="px-3 py-2 font-medium leading-snug text-slate-800" title={item.name}>{item.name}</td>
+                              <td className="px-2 py-2 text-right tabular-nums text-slate-700">{systemQty}</td>
+                              <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  value={showroomValue}
+                                  onChange={(e) => setPhysicalQuantities((current) => ({
+                                    ...current,
+                                    [item.id]: { showroom: e.target.value, depot: depotValue },
+                                  }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault()
+                                      setSelectedItem(item)
+                                      handleReconcile(item, e.currentTarget.value, depotValue)
+                                    }
+                                  }}
+                                  className="h-8 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-right tabular-nums text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
+                                  aria-label={`Showroom quantity for ${item.name}`}
+                                />
+                              </td>
+                              <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  value={depotValue}
+                                  onChange={(e) => setPhysicalQuantities((current) => ({
+                                    ...current,
+                                    [item.id]: { showroom: showroomValue, depot: e.target.value },
+                                  }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault()
+                                      setSelectedItem(item)
+                                      handleReconcile(item, showroomValue, e.currentTarget.value)
+                                    }
+                                  }}
+                                  className="h-8 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-right tabular-nums text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
+                                  aria-label={`Depot quantity for ${item.name}`}
+                                />
+                              </td>
+                              <td className="px-2 py-2 text-right tabular-nums font-semibold text-slate-900">{physical}</td>
+                              <td className={diffClass}>{diff !== 0 ? `${diff > 0 ? '+' : '-'}${Math.abs(diff)}` : '0'}</td>
+                              <td className="px-2 py-2 text-right tabular-nums text-slate-700">{Number(item.counted_times ?? 0)}</td>
+                              <td className="truncate px-2 py-2 text-slate-700" title={item.last_counted_employee || 'Not counted'}>{item.last_counted_employee || '—'}</td>
+                              <td className="px-2 py-2 text-center">
+                                <button
+                                  type="button"
+                                  onClick={(event) => {
+                                    event.stopPropagation()
                                     setSelectedItem(item)
-                                    handleReconcile(item, e.currentTarget.value)
-                                  }
-                                }}
-                                className="w-full min-w-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
-                                aria-label={`Physical quantity for ${item.name}`}
-                              />
-                              <span className={diffClass}>{diff !== 0 ? `${diff > 0 ? '+' : '-'}${Math.abs(diff)}` : '0'}</span>
-                              <span className="text-slate-700">{Number(item.counted_times ?? 0)}</span>
-                              <span className="truncate text-slate-700" title={item.last_counted_employee || 'Not counted'}>{item.last_counted_employee || '—'}</span>
-                              <button
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  setSelectedItem(item)
-                                  handleReconcile(item, physicalValue)
-                                }}
-                                disabled={loading || !authenticatedEmployeeId}
-                                className="inline-flex items-center justify-center rounded-lg text-sky-600 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
-                                title="Reconcile physical quantity"
-                              >
-                                <PackageSearch className="h-4 w-4" />
-                              </button>
-                            </div>
+                                    handleReconcile(item, showroomValue, depotValue)
+                                  }}
+                                  disabled={loading || !authenticatedEmployeeId}
+                                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-sky-600 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                  title="Reconcile physical quantity"
+                                >
+                                  <PackageSearch className="h-4 w-4" />
+                                </button>
+                              </td>
+                            </tr>
                           )
                         }) : (
-                          <div className="flex items-center justify-center py-12 text-sm text-slate-500">No items match your search.</div>
+                          <tr>
+                            <td colSpan={10} className="px-4 py-12 text-center text-sm text-slate-500">No items match your search.</td>
+                          </tr>
                         )}
-                      </div>
+                        </tbody>
+                      </table>
                     </div>
                   </section>
                 </main>

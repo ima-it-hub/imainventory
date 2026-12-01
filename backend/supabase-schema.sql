@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS physical_counts (
   employee_id VARCHAR(100),
   notes TEXT,
   physical_quantity INTEGER NOT NULL,
+  showroom_quantity INTEGER NOT NULL DEFAULT 0,
+  depot_quantity INTEGER NOT NULL DEFAULT 0,
   expected_quantity INTEGER NOT NULL,
   difference_quantity INTEGER NOT NULL,
   status VARCHAR(30) NOT NULL,

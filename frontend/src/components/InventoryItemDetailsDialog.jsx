@@ -32,7 +32,10 @@ export default function InventoryItemDetailsDialog({
         <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h2 id="inventory-item-details-title" className="text-lg font-bold text-slate-900">{item.name}</h2>
-            <p className="mt-1 text-sm text-slate-600">SKU: {item.sku || '—'}</p>
+            <p className="mt-1 text-sm text-slate-600">SKU: {item.warehouse_sku || item.sku || '—'}</p>
+            {item.warehouse_name ? (
+              <p className="text-sm text-slate-500">{item.warehouse_name}</p>
+            ) : null}
           </div>
           <button
             type="button"

@@ -1,6 +1,7 @@
 const { Pool } = require('pg');
 const config = require('../config');
 const { getStockSnapshot } = require('./odbc');
+const { warehouseSkuFor, WAREHOUSE_CODE_SQL } = require('../lib/warehouse-sku');
 
 const SYNC_BATCH_SIZE = 500;
 
@@ -25,6 +26,71 @@ async function query(sql, params = []) {
     client.release();
   }
 }
+
+function attachWarehouseSku(row) {
+  if (!row) return row;
+  return {
+    ...row,
+    source_sku: row.source_sku || row.sku,
+    warehouse_sku: warehouseSkuFor(row.sku, row.warehouse_name),
+  };
+}
+
+function attachWarehouseSkuRows(rows) {
+  return (rows || []).map(attachWarehouseSku);
+}
+
+const INVENTORY_ITEM_SELECT = `
+      i.id,
+      i.source_item_oid,
+      i.sku,
+      i.name,
+      i.description,
+      i.barcode,
+      i.current_quantity AS system_qty,
+      i.unit_price,
+      i.warehouse_name,
+      COALESCE((
+        SELECT COUNT(*)
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+      ), 0) AS counted_times,
+      COALESCE((
+        SELECT pc.physical_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0) AS last_counted_qty,
+      COALESCE((
+        SELECT pc.showroom_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0) AS last_showroom_qty,
+      COALESCE((
+        SELECT pc.depot_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0) AS last_depot_qty,
+      COALESCE((
+        SELECT pc.difference_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0) AS last_delta_qty,
+      COALESCE((
+        SELECT pc.employee_id
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), '') AS last_counted_employee
+`;
 
 function normalizeOdbcItem(row) {
   const sourceId = row?.OidItem ?? row?.oiditem ?? row?.id ?? null;
@@ -115,47 +181,15 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
 
   const sql = `
     SELECT
-      i.id,
-      i.source_item_oid,
-      i.sku,
-      i.name,
-      i.description,
-      i.barcode,
-      i.current_quantity AS system_qty,
-      i.unit_price,
-      i.warehouse_name,
-      COALESCE((
-        SELECT COUNT(*)
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-      ), 0) AS counted_times,
-      COALESCE((
-        SELECT pc.physical_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0) AS last_counted_qty,
-      COALESCE((
-        SELECT pc.difference_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0) AS last_delta_qty,
-      COALESCE((
-        SELECT pc.employee_id
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), '') AS last_counted_employee
+      ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
     WHERE (
       i.sku ILIKE $1
       OR i.barcode ILIKE $1
       OR i.name ILIKE $1
       OR i.source_item_oid::text ILIKE $1
+      OR CAST(i.id AS TEXT) ILIKE $1
+      OR CONCAT(i.sku, '-', (${WAREHOUSE_CODE_SQL})) ILIKE $1
     )
     ${warehouseClause}
       ${mismatchClause}
@@ -163,26 +197,18 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     LIMIT 30;
   `;
 
-  return query(sql, params);
+  return attachWarehouseSkuRows(await query(sql, params));
 }
 
 async function getItemById(itemId) {
   const sql = `
     SELECT
-      id,
-      source_item_oid,
-      sku,
-      name,
-      description,
-      barcode,
-      current_quantity AS system_qty,
-      unit_price,
-      warehouse_name
-    FROM inventory_items
-    WHERE id = $1;
+      ${INVENTORY_ITEM_SELECT}
+    FROM inventory_items i
+    WHERE i.id = $1;
   `;
 
-  return query(sql, [itemId]);
+  return attachWarehouseSkuRows(await query(sql, [itemId]));
 }
 
 async function getSystemQuantityForItem(itemId) {
@@ -197,4 +223,6 @@ module.exports = {
   getItemBySearch,
   getItemById,
   getSystemQuantityForItem,
+  attachWarehouseSku,
+  attachWarehouseSkuRows,
 };

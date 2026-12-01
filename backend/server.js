@@ -9,6 +9,7 @@ const {
   getItemById,
   getSystemQuantityForItem,
   syncOdbcToSupabase,
+  attachWarehouseSkuRows,
 } = require('./src/services/db');
 const {
   getStockSnapshot,
@@ -158,7 +159,7 @@ app.get('/api/items', async (req, res) => {
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
 
     if (!q && !warehouse) {
-      const rows = await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;');
+      const rows = attachWarehouseSkuRows(await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;'));
       return res.json({ items: rows, count: rows.length, warehouse: warehouse || null, query: q || '' });
     }
 
@@ -177,7 +178,7 @@ app.get('/api/items/search', async (req, res) => {
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
 
     if (!q && !warehouse) {
-      const rows = await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;');
+      const rows = attachWarehouseSkuRows(await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;'));
       return res.json({ items: rows, count: rows.length, query: q, warehouse });
     }
 
@@ -192,7 +193,7 @@ app.get('/api/items/search', async (req, res) => {
 app.get('/api/items/:id', async (req, res) => {
   try {
     const itemId = Number(req.params.id);
-    const rows = await query('SELECT * FROM inventory_items WHERE id = $1', [itemId]);
+    const rows = await getItemById(itemId);
     if (!rows.length) {
       return res.status(404).json({ error: 'Item not found' });
     }
@@ -3005,15 +3006,24 @@ app.post('/api/sync/odbc-to-supabase', async (req, res) => {
 
 app.post('/api/inventory/reconcile', async (req, res) => {
   try {
-    const { item_id, physical_qty, employee_id, notes } = req.body || {};
+    const { item_id, physical_qty, showroom_qty, depot_qty, employee_id, notes } = req.body || {};
 
-    if (!item_id || typeof physical_qty === 'undefined') {
-      return res.status(400).json({ error: 'item_id and physical_qty are required.' });
+    if (!item_id) {
+      return res.status(400).json({ error: 'item_id is required.' });
     }
 
-    const physicalQuantity = Number(physical_qty);
-    if (!Number.isInteger(physicalQuantity) || physicalQuantity < 0) {
-      return res.status(400).json({ error: 'physical_qty must be a whole number greater than or equal to zero.' });
+    const hasParts = showroom_qty !== undefined || depot_qty !== undefined;
+    const showroomQuantity = Number(showroom_qty ?? 0);
+    const depotQuantity = Number(depot_qty ?? (hasParts ? 0 : physical_qty));
+    const physicalQuantity = hasParts
+      ? showroomQuantity + depotQuantity
+      : Number(physical_qty);
+
+    if (!Number.isInteger(showroomQuantity) || showroomQuantity < 0
+      || !Number.isInteger(depotQuantity) || depotQuantity < 0
+      || !Number.isInteger(physicalQuantity) || physicalQuantity < 0
+      || (!hasParts && typeof physical_qty === 'undefined')) {
+      return res.status(400).json({ error: 'Showroom and depot quantities must be whole numbers greater than or equal to zero.' });
     }
 
     const system_qty = await getSystemQuantityForItem(item_id);
@@ -3027,7 +3037,7 @@ app.post('/api/inventory/reconcile', async (req, res) => {
       physical_qty: physicalQuantity,
       system_qty,
       employee_id: employee_id || 'unknown',
-      notes: notes || '',
+      notes: notes || `Showroom ${showroomQuantity} + Depot ${depotQuantity}`,
     });
 
     const auditInsert = `
@@ -3049,13 +3059,15 @@ app.post('/api/inventory/reconcile', async (req, res) => {
 
     await query(
       `INSERT INTO physical_counts
-        (item_id, employee_id, notes, physical_quantity, expected_quantity, difference_quantity, status, warehouse_name, created_at)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW());`,
+        (item_id, employee_id, notes, physical_quantity, showroom_quantity, depot_quantity, expected_quantity, difference_quantity, status, warehouse_name, created_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW());`,
       [
         Number(item_id),
         result.employee_id,
         result.notes,
         result.counted,
+        showroomQuantity,
+        depotQuantity,
         result.expected,
         result.delta,
         result.status,
@@ -3065,6 +3077,8 @@ app.post('/api/inventory/reconcile', async (req, res) => {
 
     res.json({
       success: true,
+      showroom_qty: showroomQuantity,
+      depot_qty: depotQuantity,
       ...result,
     });
   } catch (error) {

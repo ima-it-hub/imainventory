@@ -8,6 +8,7 @@ const {
   getItemBySearch,
   getWarehouseLabelItems,
   getMismatchedItemsForWarehouse,
+  getWarehouseInventorySummary,
   getItemById,
   getSystemQuantityForItem,
   syncOdbcToSupabase,
@@ -159,15 +160,35 @@ app.get('/api/items', async (req, res) => {
     const q = String(req.query.q || '').trim();
     const warehouse = String(req.query.warehouse || '').trim();
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
-    const limit = req.query.limit;
+    const limit = Number(req.query.limit || 50);
+    const offset = Number(req.query.offset || 0);
 
     if (!q && !warehouse) {
       const rows = attachWarehouseSkuRows(await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;'));
-      return res.json({ items: rows, count: rows.length, warehouse: warehouse || null, query: q || '' });
+      return res.json({
+        items: rows,
+        count: rows.length,
+        limit: 50,
+        offset: 0,
+        hasMore: false,
+        warehouse: warehouse || null,
+        query: q || '',
+      });
     }
 
-    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, limit);
-    res.json({ items, count: items.length, warehouse: warehouse || null, query: q || '' });
+    const pageSize = Number.isFinite(limit) && limit > 0 ? Math.min(Math.trunc(limit), 20000) : 50;
+    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, pageSize + 1, offset);
+    const hasMore = items.length > pageSize;
+    const pageItems = hasMore ? items.slice(0, pageSize) : items;
+    res.json({
+      items: pageItems,
+      count: pageItems.length,
+      limit: pageSize,
+      offset: Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0,
+      hasMore,
+      warehouse: warehouse || null,
+      query: q || '',
+    });
   } catch (error) {
     console.error('Items fetch error:', error);
     res.status(500).json({ error: 'Unable to fetch inventory items', details: error.message });
@@ -179,15 +200,35 @@ app.get('/api/items/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
     const warehouse = String(req.query.warehouse || '').trim();
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
-    const limit = req.query.limit;
+    const limit = Number(req.query.limit || 50);
+    const offset = Number(req.query.offset || 0);
 
     if (!q && !warehouse) {
       const rows = attachWarehouseSkuRows(await query('SELECT * FROM inventory_items ORDER BY name ASC LIMIT 50;'));
-      return res.json({ items: rows, count: rows.length, query: q, warehouse });
+      return res.json({
+        items: rows,
+        count: rows.length,
+        limit: 50,
+        offset: 0,
+        hasMore: false,
+        query: q,
+        warehouse,
+      });
     }
 
-    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, limit);
-    res.json({ items, count: items.length, query: q, warehouse });
+    const pageSize = Number.isFinite(limit) && limit > 0 ? Math.min(Math.trunc(limit), 20000) : 50;
+    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, pageSize + 1, offset);
+    const hasMore = items.length > pageSize;
+    const pageItems = hasMore ? items.slice(0, pageSize) : items;
+    res.json({
+      items: pageItems,
+      count: pageItems.length,
+      limit: pageSize,
+      offset: Number.isFinite(offset) && offset > 0 ? Math.trunc(offset) : 0,
+      hasMore,
+      query: q,
+      warehouse,
+    });
   } catch (error) {
     console.error('Search error:', error);
     res.status(500).json({ error: 'Unable to search inventory items', details: error.message });
@@ -213,14 +254,30 @@ app.get('/api/items/mismatched', async (req, res) => {
   try {
     const warehouse = String(req.query.warehouse || '').trim();
     if (!warehouse) {
-      return res.status(400).json({ error: 'A warehouse is required to export not matching items.' });
+      return res.status(400).json({ error: 'A warehouse is required to export inventory items.' });
     }
 
-    const items = await getMismatchedItemsForWarehouse(warehouse);
-    res.json({ items, count: items.length, warehouse });
+    const mismatchOnly = String(req.query.mismatchOnly || 'true') !== 'false';
+    const items = await getMismatchedItemsForWarehouse(warehouse, mismatchOnly);
+    res.json({ items, count: items.length, warehouse, mismatchOnly });
   } catch (error) {
-    console.error('Mismatched items fetch error:', error);
-    res.status(500).json({ error: 'Unable to fetch not matching items', details: error.message });
+    console.error('Inventory export items fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch inventory items for export', details: error.message });
+  }
+});
+
+app.get('/api/items/summary', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required to load inventory summary.' });
+    }
+
+    const summary = await getWarehouseInventorySummary(warehouse);
+    res.json(summary);
+  } catch (error) {
+    console.error('Inventory summary fetch error:', error);
+    res.status(500).json({ error: 'Unable to fetch inventory summary', details: error.message });
   }
 });
 

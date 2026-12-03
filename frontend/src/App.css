@@ -161,6 +161,52 @@ body,
   color: #475569;
 }
 
+.summary-card-metric .summary-metric-body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.55rem;
+}
+
+.summary-ring {
+  position: relative;
+  width: 84px;
+  height: 84px;
+  flex-shrink: 0;
+}
+
+.summary-ring-svg {
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+}
+
+.summary-ring-track,
+.summary-ring-progress {
+  fill: none;
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+
+.summary-ring-progress {
+  transition: stroke-dashoffset 0.45s ease;
+}
+
+.summary-ring-value {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+
+.summary-ring-value strong {
+  margin: 0;
+  font-size: 0.95rem;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 /* Tablet-friendly touch targets and denser usable layouts */
 @media (min-width: 768px) and (max-width: 1023px) {
   .app-shell {

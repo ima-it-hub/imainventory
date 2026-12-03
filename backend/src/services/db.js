@@ -165,7 +165,13 @@ function resolveSearchLimit(limit, fallback = 30) {
   return Math.min(Math.max(Math.trunc(parsed), 1), 20000);
 }
 
-async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false, limit = 30) {
+function resolveSearchOffset(offset) {
+  const parsed = Number(offset);
+  if (!Number.isFinite(parsed) || parsed < 0) return 0;
+  return Math.trunc(parsed);
+}
+
+async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false, limit = 30, offset = 0) {
   const q = `%${String(queryText).trim()}%`;
   const params = [q];
   let warehouseClause = '';
@@ -185,6 +191,9 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     params.push(trimmedWarehouse);
   }
 
+  const safeLimit = resolveSearchLimit(limit);
+  const safeOffset = resolveSearchOffset(offset);
+
   const sql = `
     SELECT
       ${INVENTORY_ITEM_SELECT}
@@ -200,7 +209,8 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     ${warehouseClause}
       ${mismatchClause}
     ORDER BY i.name ASC
-    LIMIT ${resolveSearchLimit(limit)};
+    LIMIT ${safeLimit}
+    OFFSET ${safeOffset};
   `;
 
   return attachWarehouseSkuRows(await query(sql, params));
@@ -220,22 +230,26 @@ async function getWarehouseLabelItems(warehouseName) {
   return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
 }
 
-async function getMismatchedItemsForWarehouse(warehouseName) {
+async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true) {
   const trimmedWarehouse = String(warehouseName || '').trim();
   if (!trimmedWarehouse) return [];
+
+  const mismatchClause = mismatchOnly
+    ? `AND i.current_quantity <> COALESCE((
+        SELECT pc.physical_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0)`
+    : '';
 
   const sql = `
     SELECT
       ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
     WHERE TRIM(i.warehouse_name) = $1
-      AND i.current_quantity <> COALESCE((
-        SELECT pc.physical_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0)
+      ${mismatchClause}
     ORDER BY i.name ASC;
   `;
 
@@ -258,6 +272,59 @@ async function getSystemQuantityForItem(itemId) {
   return rows.length ? Number(rows[0].system_qty) : 0;
 }
 
+async function getWarehouseInventorySummary(warehouseName) {
+  const trimmedWarehouse = String(warehouseName || '').trim();
+  if (!trimmedWarehouse) {
+    return {
+      warehouse: '',
+      totalItems: 0,
+      mismatchedItems: 0,
+      countedItems: 0,
+      mismatchedPercent: 0,
+      countedPercent: 0,
+    };
+  }
+
+  const sql = `
+    SELECT
+      COUNT(*)::int AS total_items,
+      COUNT(*) FILTER (
+        WHERE i.current_quantity <> COALESCE((
+          SELECT pc.physical_quantity
+          FROM physical_counts pc
+          WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+          ORDER BY pc.created_at DESC
+          LIMIT 1
+        ), 0)
+      )::int AS mismatched_items,
+      COUNT(*) FILTER (
+        WHERE EXISTS (
+          SELECT 1
+          FROM physical_counts pc
+          WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        )
+      )::int AS counted_items
+    FROM inventory_items i
+    WHERE TRIM(i.warehouse_name) = $1;
+  `;
+
+  const rows = await query(sql, [trimmedWarehouse]);
+  const row = rows[0] || {};
+  const totalItems = Number(row.total_items || 0);
+  const mismatchedItems = Number(row.mismatched_items || 0);
+  const countedItems = Number(row.counted_items || 0);
+  const percent = (part) => (totalItems > 0 ? Math.round((part / totalItems) * 1000) / 10 : 0);
+
+  return {
+    warehouse: trimmedWarehouse,
+    totalItems,
+    mismatchedItems,
+    countedItems,
+    mismatchedPercent: percent(mismatchedItems),
+    countedPercent: percent(countedItems),
+  };
+}
+
 module.exports = {
   pool,
   query,
@@ -265,6 +332,7 @@ module.exports = {
   getItemBySearch,
   getWarehouseLabelItems,
   getMismatchedItemsForWarehouse,
+  getWarehouseInventorySummary,
   getItemById,
   getSystemQuantityForItem,
   attachWarehouseSku,

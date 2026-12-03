@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   ArrowLeftRight,
   BarChart3,
   Boxes,
@@ -26,7 +27,6 @@ import {
   X,
 } from 'lucide-react'
 import { Html5QrcodeScanner } from 'html5-qrcode'
-import { QRCodeSVG } from 'qrcode.react'
 import { warehouseSkuFor } from './lib/warehouseSku'
 import LogisticsOrders from './components/LogisticsOrders'
 import OrderStatusDashboard from './components/OrderStatusDashboard'
@@ -51,6 +51,7 @@ const AUTH_SESSION_KEY = 'inventory-auth-session'
 const logisticsStatuses = ['Pending', 'Packing', 'Ready', 'Delivered']
 const orderStatuses = [...logisticsStatuses, 'Cancelled', 'Failed']
 const TRANSFER_PAGE_SIZE = 50
+const INVENTORY_PAGE_SIZE = 50
 
 function displaySku(item) {
   if (!item) return ''
@@ -71,6 +72,40 @@ function escapeXml(value) {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
+}
+
+function SummaryPercentRing({ percent = 0, color = '#f59e0b', trackColor = '#fef3c7', label = '' }) {
+  const safePercent = Math.max(0, Math.min(100, Number(percent) || 0))
+  const radius = 34
+  const circumference = 2 * Math.PI * radius
+  const offset = circumference - (safePercent / 100) * circumference
+  const displayPercent = Number.isInteger(safePercent) ? String(safePercent) : safePercent.toFixed(1)
+
+  return (
+    <div className="summary-ring" aria-label={`${label} ${displayPercent}%`}>
+      <svg viewBox="0 0 84 84" className="summary-ring-svg" aria-hidden="true">
+        <circle
+          className="summary-ring-track"
+          cx="42"
+          cy="42"
+          r={radius}
+          stroke={trackColor}
+        />
+        <circle
+          className="summary-ring-progress"
+          cx="42"
+          cy="42"
+          r={radius}
+          stroke={color}
+          strokeDasharray={circumference}
+          strokeDashoffset={offset}
+        />
+      </svg>
+      <div className="summary-ring-value">
+        <strong>{displayPercent}%</strong>
+      </div>
+    </div>
+  )
 }
 
 function downloadExcelWorkbook(filename, sheetName, headers, rows) {
@@ -186,6 +221,8 @@ function App() {
   const toast = useToast()
   const [query, setQuery] = useState('')
   const [items, setItems] = useState([])
+  const [itemsHasMore, setItemsHasMore] = useState(false)
+  const [loadingMoreItems, setLoadingMoreItems] = useState(false)
   const [selectedItem, setSelectedItem] = useState(null)
   const [itemDetailsOpen, setItemDetailsOpen] = useState(false)
   const [auditHistory, setAuditHistory] = useState([])
@@ -222,7 +259,7 @@ function App() {
   const [physicalQuantities, setPhysicalQuantities] = useState({})
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
-  const [exportingMismatched, setExportingMismatched] = useState(false)
+  const [exportingItems, setExportingItems] = useState(false)
   const [printingWarehouseQrs, setPrintingWarehouseQrs] = useState(false)
   const [qrScanScannerReady, setQrScanScannerReady] = useState(false)
   const [syncingItems, setSyncingItems] = useState(false)
@@ -247,6 +284,13 @@ function App() {
     )
   })?.employee_id || ''
   const [itemFilter, setItemFilter] = useState('all')
+  const [inventorySummary, setInventorySummary] = useState({
+    totalItems: 0,
+    mismatchedItems: 0,
+    countedItems: 0,
+    mismatchedPercent: 0,
+    countedPercent: 0,
+  })
   const [error, setError] = useState('')
   const [activeView, setActiveView] = useState(() => {
     try {
@@ -355,6 +399,11 @@ function App() {
   })
 
   const qrRef = useRef(null)
+  const inventoryScrollRef = useRef(null)
+  const itemsRef = useRef([])
+  const itemsHasMoreRef = useRef(false)
+  const loadingMoreItemsRef = useRef(false)
+  const inventorySearchRequestRef = useRef(0)
   const selectedWarehouseRef = useRef(selectedWarehouse)
   const currentUserRef = useRef(currentUser)
   const qrCameraErrorShownRef = useRef(false)
@@ -362,6 +411,9 @@ function App() {
   selectedWarehouseRef.current = selectedWarehouse
   currentUserRef.current = currentUser
   qrScanPopupOpenRef.current = qrScanPopupOpen
+  itemsRef.current = items
+  itemsHasMoreRef.current = itemsHasMore
+  loadingMoreItemsRef.current = loadingMoreItems
 
   function closeQrScanPopup() {
     setQrScanPopupOpen(false)
@@ -1416,30 +1468,52 @@ function App() {
     }
   }, [activeView])
 
-  async function searchItems(value = query, { silent = false } = {}) {
-    const term = (value || query).trim()
+  async function searchItems(value = query, { silent = false, append = false } = {}) {
+    const term = (value ?? query).trim()
     const warehouseForQuery = String(
       (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
         ? assignedWarehouseFor(currentUser)
         : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
     ).trim() || 'Main warehouse'
 
-    if (!silent) {
+    if (append) {
+      if (loadingMoreItemsRef.current || !itemsHasMoreRef.current) return
+      setLoadingMoreItems(true)
+      loadingMoreItemsRef.current = true
+    } else if (!silent) {
       setLoading(true)
       setError('')
     }
+
+    const requestId = ++inventorySearchRequestRef.current
+    const offset = append ? itemsRef.current.length : 0
+    const limit = append
+      ? INVENTORY_PAGE_SIZE
+      : Math.max(INVENTORY_PAGE_SIZE, silent ? itemsRef.current.length || INVENTORY_PAGE_SIZE : INVENTORY_PAGE_SIZE)
 
     try {
       const params = new URLSearchParams()
       if (term) params.set('q', term)
       if (warehouseForQuery) params.set('warehouse', warehouseForQuery)
       if (itemFilter === 'mismatched') params.set('mismatchOnly', 'true')
+      params.set('limit', String(limit))
+      params.set('offset', String(offset))
 
       const response = await fetch(`${API_URL}/api/items/search?${params.toString()}`)
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Search failed')
-      setItems(data.items || [])
-      if (!term && !silent) {
+      if (requestId !== inventorySearchRequestRef.current) return
+
+      const nextItems = data.items || []
+      setItems((current) => {
+        if (!append) return nextItems
+        const seen = new Set(current.map((item) => item.id))
+        return [...current, ...nextItems.filter((item) => !seen.has(item.id))]
+      })
+      setItemsHasMore(Boolean(data.hasMore))
+      itemsHasMoreRef.current = Boolean(data.hasMore)
+
+      if (!term && !silent && !append) {
         setSelectedItem((current) => {
           const currentWarehouse = String(current?.warehouse_name || '').trim()
           if (currentWarehouse && currentWarehouse === warehouseForQuery) return current
@@ -1447,13 +1521,27 @@ function App() {
         })
       }
     } catch (err) {
-      if (!silent) setError(err.message)
+      if (!silent && !append) setError(err.message)
     } finally {
-      if (!silent) setLoading(false)
+      if (append) {
+        setLoadingMoreItems(false)
+        loadingMoreItemsRef.current = false
+      } else if (!silent) {
+        setLoading(false)
+      }
     }
   }
 
-  async function handleExportMismatchedItems() {
+  function handleInventoryScroll(event) {
+    const target = event.currentTarget
+    if (!target || loadingMoreItemsRef.current || !itemsHasMoreRef.current) return
+    const remaining = target.scrollHeight - target.scrollTop - target.clientHeight
+    if (remaining < 180) {
+      searchItems(query, { append: true, silent: true })
+    }
+  }
+
+  async function handleExportInventoryItems() {
     const warehouse = String(
       (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
         ? assignedWarehouseFor(currentUser)
@@ -1461,26 +1549,35 @@ function App() {
     ).trim()
 
     if (!warehouse) {
-      setError('Select a warehouse before exporting not matching items.')
+      setError('Select a warehouse before exporting items.')
       return
     }
 
-    setExportingMismatched(true)
+    const mismatchOnly = itemFilter === 'mismatched'
+    const exportLabel = mismatchOnly ? 'not matching' : 'all'
+    setExportingItems(true)
     setError('')
 
     try {
-      const params = new URLSearchParams({ warehouse })
+      const params = new URLSearchParams({
+        warehouse,
+        mismatchOnly: mismatchOnly ? 'true' : 'false',
+      })
       const response = await fetch(`${API_URL}/api/items/mismatched?${params.toString()}`)
       const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Unable to export not matching items')
+      if (!response.ok) throw new Error(data.error || `Unable to export ${exportLabel} items`)
 
-      const mismatchedItems = data.items || []
-      if (!mismatchedItems.length) {
-        toast.success('There are no not matching items for this warehouse.')
+      const exportItems = data.items || []
+      if (!exportItems.length) {
+        toast.success(
+          mismatchOnly
+            ? 'There are no not matching items for this warehouse.'
+            : 'There are no items for this warehouse.',
+        )
         return
       }
 
-      const rows = mismatchedItems.map((item) => {
+      const rows = exportItems.map((item) => {
         const showroom = Number(item.last_showroom_qty ?? 0)
         const depot = Number(item.last_depot_qty ?? 0)
         const counted = Number(item.last_counted_qty ?? 0)
@@ -1503,17 +1600,20 @@ function App() {
 
       const safeWarehouse = warehouse.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()
       const dateStamp = new Date().toISOString().slice(0, 10)
+      const filePrefix = mismatchOnly ? 'not-matching' : 'all-items'
       downloadExcelWorkbook(
-        `not-matching-${safeWarehouse || 'warehouse'}-${dateStamp}.xls`,
-        'Not matching',
+        `${filePrefix}-${safeWarehouse || 'warehouse'}-${dateStamp}.xls`,
+        mismatchOnly ? 'Not matching' : 'All items',
         ['SKU', 'Item', 'System', 'Showroom', 'Depot', 'Total', 'Diff', 'Counted', 'Employee', 'Warehouse'],
         rows,
       )
-      toast.success(`Exported ${mismatchedItems.length} not matching item${mismatchedItems.length === 1 ? '' : 's'}.`)
+      toast.success(
+        `Exported ${exportItems.length} ${mismatchOnly ? 'not matching ' : ''}item${exportItems.length === 1 ? '' : 's'}.`,
+      )
     } catch (err) {
       setError(err.message)
     } finally {
-      setExportingMismatched(false)
+      setExportingItems(false)
     }
   }
 
@@ -1661,9 +1761,45 @@ function App() {
     }
   }
 
+  async function loadWarehouseInventorySummary(warehouseName = selectedWarehouse) {
+    const warehouse = String(
+      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
+        ? assignedWarehouseFor(currentUser)
+        : (warehouseName || assignedWarehouseFor(currentUser) || ''),
+    ).trim()
+
+    if (!warehouse) {
+      setInventorySummary({
+        totalItems: 0,
+        mismatchedItems: 0,
+        countedItems: 0,
+        mismatchedPercent: 0,
+        countedPercent: 0,
+      })
+      return
+    }
+
+    try {
+      const params = new URLSearchParams({ warehouse })
+      const response = await fetch(`${API_URL}/api/items/summary?${params.toString()}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to load inventory summary')
+      setInventorySummary({
+        totalItems: Number(data.totalItems || 0),
+        mismatchedItems: Number(data.mismatchedItems || 0),
+        countedItems: Number(data.countedItems || 0),
+        mismatchedPercent: Number(data.mismatchedPercent || 0),
+        countedPercent: Number(data.countedPercent || 0),
+      })
+    } catch (err) {
+      console.error(err)
+    }
+  }
+
   useEffect(() => {
     if (!selectedWarehouse) return
     searchItems('')
+    loadWarehouseInventorySummary(selectedWarehouse)
   }, [selectedWarehouse, itemFilter])
 
   async function loadUsers() {
@@ -2219,6 +2355,7 @@ function App() {
         delta: 0,
       })
       await searchItems('')
+      await loadWarehouseInventorySummary(selectedWarehouse)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -2329,6 +2466,7 @@ function App() {
       const listWarehouse = String(selectedWarehouse || assignedWarehouseFor(currentUser) || '').trim().toLowerCase()
       if (!countedWarehouse || countedWarehouse === listWarehouse) {
         await searchItems('')
+        await loadWarehouseInventorySummary(selectedWarehouse || item.warehouse_name)
       }
       setAuditHistoryRevision((current) => current + 1)
       if (data.status === 'MATCH') {
@@ -3109,66 +3247,39 @@ function App() {
               <>
                 <div className="summary-grid grid gap-3 md:grid-cols-3">
                   <div className="summary-card accent-blue rounded-xl border border-slate-200 bg-white p-4 shadow-none">
-                    <span className="summary-label">Items in view</span>
-                    <strong>{items.length}</strong>
-                    <small>{itemFilter === 'mismatched' ? 'Need review' : 'Ready to audit'}</small>
+                    <span className="summary-label">Total items</span>
+                    <strong>{inventorySummary.totalItems}</strong>
+                    <small>{selectedWarehouse || 'Selected warehouse'}</small>
                   </div>
-                  <div className="summary-card accent-amber rounded-xl border border-slate-200 bg-white p-4 shadow-none">
-                    <span className="summary-label">Selected item</span>
-                    <strong>{selectedItem ? selectedItem.name : 'None'}</strong>
-                    <small>{selectedItem ? `SKU: ${displaySku(selectedItem)}` : 'Choose an item'}</small>
+                  <div className="summary-card accent-amber summary-card-metric rounded-xl border border-slate-200 bg-white p-4 shadow-none">
+                    <span className="summary-label">Not matching</span>
+                    <div className="summary-metric-body">
+                      <SummaryPercentRing
+                        percent={inventorySummary.mismatchedPercent}
+                        color="#f59e0b"
+                        trackColor="#fef3c7"
+                        label="Not matching"
+                      />
+                      <small>{inventorySummary.mismatchedItems} of {inventorySummary.totalItems} items</small>
+                    </div>
                   </div>
-                  <div className="summary-card accent-emerald rounded-xl border border-slate-200 bg-white p-4 shadow-none">
-                    <span className="summary-label">Status</span>
-                    <strong>{result ? result.status : 'Waiting'}</strong>
-                    <small>{result ? `${result.delta} delta` : 'No count yet'}</small>
+                  <div className="summary-card accent-emerald summary-card-metric rounded-xl border border-slate-200 bg-white p-4 shadow-none">
+                    <span className="summary-label">Counted</span>
+                    <div className="summary-metric-body">
+                      <SummaryPercentRing
+                        percent={inventorySummary.countedPercent}
+                        color="#10b981"
+                        trackColor="#d1fae5"
+                        label="Counted"
+                      />
+                      <small>{inventorySummary.countedItems} of {inventorySummary.totalItems} items</small>
+                    </div>
                   </div>
                 </div>
 
                 <main className="grid gap-4">
                   <section className="w-full border border-slate-200 bg-white p-4 shadow-none">
-                    <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                      <div className="mt-4 flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-slate-600">Show:</span>
-                        <button
-                          type="button"
-                          onClick={() => setItemFilter('all')}
-                          className={`rounded-xl px-3 py-2 text-sm font-semibold ${itemFilter === 'all' ? 'bg-sky-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}
-                        >
-                          All items
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setItemFilter('mismatched')}
-                          className={`rounded-xl px-3 py-2 text-sm font-semibold ${itemFilter === 'mismatched' ? 'bg-red-600 text-white' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'}`}
-                        >
-                          Not matching
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={handlePrintWarehouseQrLabels}
-                          disabled={printingWarehouseQrs || !selectedWarehouse}
-                          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-slate-800 shadow-sm hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          {printingWarehouseQrs ? <RefreshCcw className="h-4 w-4 animate-spin" /> : <Printer className="h-4 w-4" />}
-                          {printingWarehouseQrs ? 'Preparing QR tickets...' : 'Print warehouse QRs'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleExportMismatchedItems}
-                          disabled={exportingMismatched || !selectedWarehouse}
-                          className="inline-flex items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          {exportingMismatched ? <RefreshCcw className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                          {exportingMismatched ? 'Exporting...' : 'Export not matching'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="flex flex-col gap-3 md:flex-row">
+                    <div className="flex flex-col gap-3 md:flex-row md:items-center">
                       <div className="relative flex-1">
                         <Search className="pointer-events-none absolute left-3 top-1/2 h-5 w-5 -translate-y-1/2 text-slate-400" />
                         <input
@@ -3184,18 +3295,59 @@ function App() {
                           className="w-full rounded-xl border border-slate-200 bg-slate-50 py-2.5 pl-11 pr-4 text-base text-slate-900 outline-none ring-0 transition focus:border-sky-500 focus:bg-white"
                         />
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => searchItems()}
-                        disabled={loading}
-                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
-                      >
-                        {loading ? <RefreshCcw className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}
-                        Search
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => searchItems()}
+                          disabled={loading}
+                          title="Search"
+                          aria-label="Search"
+                          className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {loading ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <Search className="h-5 w-5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setItemFilter((current) => (current === 'mismatched' ? 'all' : 'mismatched'))}
+                          title={itemFilter === 'mismatched' ? 'Showing not matching items' : 'Show not matching items'}
+                          aria-label={itemFilter === 'mismatched' ? 'Showing not matching items' : 'Show not matching items'}
+                          aria-pressed={itemFilter === 'mismatched'}
+                          className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition ${
+                            itemFilter === 'mismatched'
+                              ? 'border-red-600 bg-red-600 text-white hover:bg-red-500'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <AlertTriangle className="h-5 w-5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handlePrintWarehouseQrLabels}
+                          disabled={printingWarehouseQrs || !selectedWarehouse}
+                          title="Print warehouse QRs"
+                          aria-label="Print warehouse QRs"
+                          className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {printingWarehouseQrs ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <QrCode className="h-5 w-5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleExportInventoryItems}
+                          disabled={exportingItems || !selectedWarehouse}
+                          title={itemFilter === 'mismatched' ? 'Export not matching items' : 'Export all items'}
+                          aria-label={itemFilter === 'mismatched' ? 'Export not matching items' : 'Export all items'}
+                          className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {exportingItems ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}
+                        </button>
+                      </div>
                     </div>
 
-                    <div className="mt-5 max-h-[50vh] min-h-[260px] overflow-auto border border-slate-200 sm:max-h-[52vh] lg:max-h-[58vh]">
+                    <div
+                      ref={inventoryScrollRef}
+                      onScroll={handleInventoryScroll}
+                      className="mt-5 max-h-[50vh] min-h-[260px] overflow-auto border border-slate-200 sm:max-h-[52vh] lg:max-h-[70vh]"
+                    >
                       <table className="w-full min-w-[960px] table-fixed border-collapse text-[14px]">
                         <colgroup>
                           <col className="w-[7%]" />
@@ -3330,99 +3482,26 @@ function App() {
                             <td colSpan={10} className="px-4 py-12 text-center text-sm text-slate-500">No items match your search.</td>
                           </tr>
                         )}
+                        {items.length > 0 && (loadingMoreItems || itemsHasMore) && (
+                          <tr>
+                            <td colSpan={10} className="px-4 py-3 text-center text-sm text-slate-500">
+                              {loadingMoreItems ? (
+                                <span className="inline-flex items-center gap-2">
+                                  <RefreshCcw className="h-4 w-4 animate-spin" />
+                                  Loading more items...
+                                </span>
+                              ) : (
+                                'Scroll to load more items'
+                              )}
+                            </td>
+                          </tr>
+                        )}
                         </tbody>
                       </table>
                     </div>
                   </section>
                 </main>
 
-                <section className="grid gap-6 lg:grid-cols-[0.9fr_1.1fr]">
-                  <div className="border border-slate-200 bg-white p-4 shadow-none">
-                    <div className="mb-3 flex items-center gap-2 text-slate-800">
-                      <QrCode className="h-5 w-5 text-sky-600" />
-                      <h3 className="text-xl font-bold">QR label generator</h3>
-                    </div>
-
-                    <div className="flex justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4">
-                      <QRCodeSVG ref={qrRef} value={qrValue} size={180} bgColor="#ffffff" fgColor="#0f172a" includeMargin />
-                    </div>
-
-                    <div className="mt-4 rounded-xl bg-slate-100 p-3 text-sm text-slate-700">
-                      <div className="font-semibold">Label payload</div>
-                      <div className="mt-1 break-all">{qrValue}</div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={handlePrintLabel}
-                      className="mt-4 w-full rounded-xl border border-slate-300 bg-white px-4 py-3 font-semibold text-slate-700 hover:bg-slate-50"
-                    >
-                      Print selected item QR
-                    </button>
-                  </div>
-
-                  <div className="border border-slate-200 bg-white p-4 shadow-none">
-                    <div className="mb-4 flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-semibold uppercase tracking-[0.18em] text-slate-500">Live status</p>
-                        <h3 className="text-xl font-bold text-slate-900">Audit log</h3>
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3">
-                        <span className="text-sm text-slate-600">Last reconciliation</span>
-                        <span className="font-semibold text-slate-900">{result ? result.status : 'Waiting for count'}</span>
-                      </div>
-                      <div className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3">
-                        <span className="text-sm text-slate-600">Selected item</span>
-                        <span className="font-semibold text-slate-900">{selectedItem ? selectedItem.name : '—'}</span>
-                      </div>
-                      <div className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3">
-                        <span className="text-sm text-slate-600">Current delta</span>
-                        <span className="font-semibold text-slate-900">{result ? result.delta : 0}</span>
-                      </div>
-                    </div>
-
-                    <div className="mt-5 border-t border-slate-200 pt-4">
-                      <h4 className="mb-3 text-sm font-semibold text-slate-800">Quantity history</h4>
-                      {!selectedItem ? (
-                        <p className="py-4 text-center text-sm text-slate-500">Select an item to view its audit history.</p>
-                      ) : auditHistoryLoading ? (
-                        <p className="py-4 text-center text-sm text-slate-500">Loading audit history...</p>
-                      ) : auditHistoryError ? (
-                        <p role="alert" className="py-4 text-center text-sm text-rose-700">{auditHistoryError}</p>
-                      ) : auditHistory.length ? (
-                        <div className="max-h-64 overflow-auto">
-                          <table className="w-full min-w-[480px] text-left text-xs">
-                            <thead className="sticky top-0 bg-slate-50 text-slate-500">
-                              <tr>
-                                {['System', 'Entered', 'Difference', 'Employee', 'Date'].map((label) => (
-                                  <th key={label} className="border-b border-slate-200 px-2 py-2 font-semibold">{label}</th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {auditHistory.map((entry) => (
-                                <tr key={entry.id} className="border-b border-slate-100">
-                                  <td className="px-2 py-2 text-slate-700">{entry.systemQuantity}</td>
-                                  <td className="px-2 py-2 font-semibold text-slate-900">{entry.enteredQuantity}</td>
-                                  <td className={`px-2 py-2 font-semibold ${Number(entry.differenceQuantity) ? 'text-rose-700' : 'text-emerald-700'}`}>
-                                    {Number(entry.differenceQuantity) > 0 ? '+' : ''}{entry.differenceQuantity}
-                                  </td>
-                                  <td className="px-2 py-2 text-slate-700" title={entry.employeeId || ''}>{entry.employeeName || entry.employeeId || '—'}</td>
-                                  <td className="whitespace-nowrap px-2 py-2 text-slate-600">{entry.createdAt ? new Date(entry.createdAt).toLocaleString() : '—'}</td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      ) : (
-                        <p className="py-4 text-center text-sm text-slate-500">No quantity history for this item yet.</p>
-                      )}
-                    </div>
-                  </div>
-                </section>
                 {itemDetailsOpen && selectedItem && (
                   <InventoryItemDetailsDialog
                     item={selectedItem}

@@ -49,6 +49,8 @@ const INVENTORY_ITEM_SELECT = `
       i.barcode,
       i.current_quantity AS system_qty,
       i.unit_price,
+      i.colisage,
+      i.packing_label,
       i.warehouse_name,
       COALESCE((
         SELECT COUNT(*)
@@ -101,6 +103,8 @@ function normalizeOdbcItem(row) {
   const warehouseName = String(row?.Depot ?? row?.depot ?? 'Main').trim();
 
   const unitPrice = Number(row?.PMP ?? row?.price ?? 0);
+  const colisage = Number(row?.Colisage ?? row?.colisage);
+  const packingLabel = String(row?.PackingLabel ?? row?.packinglabel ?? '').trim();
 
   return {
     source_item_oid: String(sourceId ?? 'unknown'),
@@ -110,6 +114,8 @@ function normalizeOdbcItem(row) {
     barcode: String(barcode),
     current_quantity: Number.isFinite(quantity) ? quantity : 0,
     unit_price: Number.isFinite(unitPrice) ? unitPrice : 0,
+    colisage: Number.isFinite(colisage) && colisage > 0 ? colisage : null,
+    packing_label: packingLabel,
     warehouse_name: warehouseName || 'Main',
   };
 }
@@ -126,9 +132,9 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
   const items = Array.from(itemsByKey.values());
   const sql = `
     INSERT INTO inventory_items (
-      source_item_oid, sku, name, description, barcode, current_quantity, unit_price, warehouse_name, last_synced_at
+      source_item_oid, sku, name, description, barcode, current_quantity, unit_price, colisage, packing_label, warehouse_name, last_synced_at
     )
-    SELECT source_item_oid, sku, name, description, barcode, current_quantity, unit_price, warehouse_name, NOW()
+    SELECT source_item_oid, sku, name, description, barcode, current_quantity, unit_price, colisage, packing_label, warehouse_name, NOW()
     FROM jsonb_to_recordset($1::jsonb) AS incoming(
       source_item_oid TEXT,
       sku TEXT,
@@ -137,6 +143,8 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
       barcode TEXT,
       current_quantity INTEGER,
       unit_price NUMERIC,
+      colisage NUMERIC,
+      packing_label TEXT,
       warehouse_name TEXT
     )
     ON CONFLICT (source_item_oid, warehouse_name)
@@ -147,6 +155,8 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
       barcode = EXCLUDED.barcode,
       current_quantity = EXCLUDED.current_quantity,
       unit_price = EXCLUDED.unit_price,
+      colisage = EXCLUDED.colisage,
+      packing_label = EXCLUDED.packing_label,
       warehouse_name = EXCLUDED.warehouse_name,
       last_synced_at = NOW();
   `;
@@ -216,14 +226,25 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
   return attachWarehouseSkuRows(await query(sql, params));
 }
 
-async function getWarehouseLabelItems(warehouseName) {
+async function getWarehouseLabelItems(warehouseName, mismatchOnly = false) {
   const trimmedWarehouse = String(warehouseName || '').trim();
   if (!trimmedWarehouse) return [];
+
+  const mismatchClause = mismatchOnly
+    ? `AND i.current_quantity <> COALESCE((
+        SELECT pc.physical_quantity
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+        ORDER BY pc.created_at DESC
+        LIMIT 1
+      ), 0)`
+    : '';
 
   const sql = `
     SELECT i.id, i.sku, i.name, i.warehouse_name
     FROM inventory_items i
     WHERE TRIM(i.warehouse_name) = $1
+      ${mismatchClause}
     ORDER BY i.name ASC, i.sku ASC;
   `;
 

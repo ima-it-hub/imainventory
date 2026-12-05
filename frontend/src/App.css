@@ -207,6 +207,15 @@ body,
   white-space: nowrap;
 }
 
+.inventory-reconciliation-table th {
+  border-right: 1px solid #e2e8f0;
+  text-align: left;
+}
+
+.inventory-reconciliation-table th:last-child {
+  border-right: 0;
+}
+
 /* Tablet-friendly touch targets and denser usable layouts */
 @media (min-width: 768px) and (max-width: 1023px) {
   .app-shell {

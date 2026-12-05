@@ -242,8 +242,9 @@ app.get('/api/items/labels', async (req, res) => {
       return res.status(400).json({ error: 'A warehouse is required to print item QR codes.' });
     }
 
-    const items = await getWarehouseLabelItems(warehouse);
-    res.json({ items, count: items.length, warehouse });
+    const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
+    const items = await getWarehouseLabelItems(warehouse, mismatchOnly);
+    res.json({ items, count: items.length, warehouse, mismatchOnly });
   } catch (error) {
     console.error('Warehouse label items fetch error:', error);
     res.status(500).json({ error: 'Unable to fetch warehouse items for QR printing', details: error.message });

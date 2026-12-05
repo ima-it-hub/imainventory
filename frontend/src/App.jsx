@@ -36,7 +36,7 @@ import UserAccessManagement from './components/UserAccessManagement'
 import AssetManagement from './components/AssetManagement'
 import TeamTasks from './components/TeamTasks'
 import InventoryItemDetailsDialog from './components/InventoryItemDetailsDialog'
-import OrderDetailsDialog from './components/OrderDetailsDialog'
+import OrderDetailsDialog, { formatColisage } from './components/OrderDetailsDialog'
 import DemandTransfer from './components/DemandTransfer'
 import VenteRatee from './components/VenteRatee'
 import LogisticsStatistics from './components/LogisticsStatistics'
@@ -52,10 +52,60 @@ const logisticsStatuses = ['Pending', 'Packing', 'Ready', 'Delivered']
 const orderStatuses = [...logisticsStatuses, 'Cancelled', 'Failed']
 const TRANSFER_PAGE_SIZE = 50
 const INVENTORY_PAGE_SIZE = 50
+const INVENTORY_COLUMN_WIDTHS_KEY = 'inventory-column-widths'
+const DEFAULT_INVENTORY_COLUMN_WIDTHS = {
+  select: 48,
+  sku: 110,
+  item: 320,
+  colisage: 140,
+  system: 90,
+  showroom: 110,
+  depot: 110,
+  total: 80,
+  diff: 80,
+  counted: 90,
+  employee: 130,
+  act: 56,
+}
+
+function loadInventoryColumnWidths() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(INVENTORY_COLUMN_WIDTHS_KEY) || '{}')
+    const widths = { ...DEFAULT_INVENTORY_COLUMN_WIDTHS }
+    for (const key of Object.keys(DEFAULT_INVENTORY_COLUMN_WIDTHS)) {
+      const width = Number(saved?.[key])
+      if (Number.isFinite(width)) widths[key] = Math.min(800, Math.max(48, Math.round(width)))
+    }
+    return widths
+  } catch {
+    return { ...DEFAULT_INVENTORY_COLUMN_WIDTHS }
+  }
+}
+
+function ResizableHeader({ width, label, className = '', onResizeStart, children }) {
+  return (
+    <th className={`relative ${className}`} style={{ width, minWidth: width, maxWidth: width }}>
+      {children}
+      <span
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`Resize ${label} column`}
+        title="Drag to resize"
+        onPointerDown={onResizeStart}
+        onClick={(event) => event.stopPropagation()}
+        className="absolute inset-y-0 right-0 z-20 w-2 cursor-col-resize touch-none select-none hover:bg-sky-500/80"
+      />
+    </th>
+  )
+}
 
 function displaySku(item) {
   if (!item) return ''
   return item.warehouse_sku || warehouseSkuFor(item.sku, item.warehouse_name)
+}
+
+function inventoryColisageLabel(item, quantity) {
+  return formatColisage({ Colisage: item?.colisage, Quantity: quantity })
 }
 
 function isAdminUser(user) {
@@ -223,6 +273,9 @@ function App() {
   const [items, setItems] = useState([])
   const [itemsHasMore, setItemsHasMore] = useState(false)
   const [loadingMoreItems, setLoadingMoreItems] = useState(false)
+  const [selectedItemIds, setSelectedItemIds] = useState(() => new Set())
+  const [inventoryColumnWidths, setInventoryColumnWidths] = useState(loadInventoryColumnWidths)
+  const inventoryColumnWidthsRef = useRef(loadInventoryColumnWidths())
   const [selectedItem, setSelectedItem] = useState(null)
   const [itemDetailsOpen, setItemDetailsOpen] = useState(false)
   const [auditHistory, setAuditHistory] = useState([])
@@ -232,6 +285,7 @@ function App() {
   const [qrScanShowroomQty, setQrScanShowroomQty] = useState('')
   const [qrScanPopupOpen, setQrScanPopupOpen] = useState(false)
   const [qrScanDepotQty, setQrScanDepotQty] = useState('')
+  const [qrScanCheckMatches, setQrScanCheckMatches] = useState(null)
   const [pendingOrderDetails, setPendingOrderDetails] = useState(null)
   const [currentUser, setCurrentUser] = useState(() => {
     try {
@@ -420,6 +474,7 @@ function App() {
     setSelectedItem(null)
     setQrScanShowroomQty('')
     setQrScanDepotQty('')
+    setQrScanCheckMatches(null)
   }
 
   function applyQrScannedItem(item) {
@@ -432,14 +487,9 @@ function App() {
       setSelectedWarehouse(warehouseName)
     }
     setSelectedItem(item)
-    setQrScanShowroomQty(String(item.last_showroom_qty ?? 0))
-    setQrScanDepotQty(String(
-      Number(item.last_showroom_qty ?? 0) === 0
-        && Number(item.last_depot_qty ?? 0) === 0
-        && Number(item.last_counted_qty ?? 0) !== 0
-        ? item.last_counted_qty
-        : (item.last_depot_qty ?? 0),
-    ))
+    setQrScanShowroomQty('')
+    setQrScanDepotQty('')
+    setQrScanCheckMatches(null)
     setError('')
     setResult(null)
     setQrScanPopupOpen(true)
@@ -1348,8 +1398,8 @@ function App() {
       colisCount = calculateOrderColisCount(details)
     } catch (err) {
       setError(err.message || 'Unable to prepare order ticket')
-      return
-    }
+            return
+          }
 
     const totalColis = Math.ceil(Number(colisCount) || 0)
     if (totalColis <= 0) {
@@ -1444,10 +1494,10 @@ function App() {
 
           applyQrScannedItem(resolved.item)
         } catch {
-          setSelectedItem(null)
+            setSelectedItem(null)
           setQrScanShowroomQty('')
           setQrScanDepotQty('')
-          setError('This QR code does not match any item in the database.')
+            setError('This QR code does not match any item in the database.')
         }
       },
       (scanError) => {
@@ -1512,6 +1562,7 @@ function App() {
       })
       setItemsHasMore(Boolean(data.hasMore))
       itemsHasMoreRef.current = Boolean(data.hasMore)
+      if (!append && !silent) setSelectedItemIds(new Set())
 
       if (!term && !silent && !append) {
         setSelectedItem((current) => {
@@ -1532,6 +1583,40 @@ function App() {
     }
   }
 
+  function startInventoryColumnResize(columnKey, event) {
+    event.preventDefault()
+    event.stopPropagation()
+    const startX = event.clientX
+    const startWidth = inventoryColumnWidthsRef.current[columnKey] || DEFAULT_INVENTORY_COLUMN_WIDTHS[columnKey] || 80
+    let latestWidth = startWidth
+    const previousCursor = document.body.style.cursor
+    const previousUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    function onMove(moveEvent) {
+      latestWidth = Math.min(800, Math.max(48, Math.round(startWidth + (moveEvent.clientX - startX))))
+      setInventoryColumnWidths((current) => {
+        const next = { ...current, [columnKey]: latestWidth }
+        inventoryColumnWidthsRef.current = next
+        return next
+      })
+    }
+
+    function onUp() {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = previousCursor
+      document.body.style.userSelect = previousUserSelect
+      const next = { ...inventoryColumnWidthsRef.current, [columnKey]: latestWidth }
+      inventoryColumnWidthsRef.current = next
+      localStorage.setItem(INVENTORY_COLUMN_WIDTHS_KEY, JSON.stringify(next))
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
+
   function handleInventoryScroll(event) {
     const target = event.currentTarget
     if (!target || loadingMoreItemsRef.current || !itemsHasMoreRef.current) return
@@ -1539,6 +1624,31 @@ function App() {
     if (remaining < 180) {
       searchItems(query, { append: true, silent: true })
     }
+  }
+
+  function selectedLoadedItems() {
+    if (!selectedItemIds.size) return []
+    return items.filter((item) => selectedItemIds.has(item.id))
+  }
+
+  function toggleItemSelection(itemId) {
+    setSelectedItemIds((current) => {
+      const next = new Set(current)
+      if (next.has(itemId)) next.delete(itemId)
+      else next.add(itemId)
+      return next
+    })
+  }
+
+  function toggleSelectAllLoaded() {
+    const loadedIds = items.map((item) => item.id)
+    const allSelected = loadedIds.length > 0 && loadedIds.every((id) => selectedItemIds.has(id))
+    setSelectedItemIds((current) => {
+      const next = new Set(current)
+      if (allSelected) loadedIds.forEach((id) => next.delete(id))
+      else loadedIds.forEach((id) => next.add(id))
+      return next
+    })
   }
 
   async function handleExportInventoryItems() {
@@ -1554,20 +1664,23 @@ function App() {
     }
 
     const mismatchOnly = itemFilter === 'mismatched'
-    const exportLabel = mismatchOnly ? 'not matching' : 'all'
+    const pickedItems = selectedLoadedItems()
+    const exportLabel = pickedItems.length ? 'selected' : (mismatchOnly ? 'not matching' : 'all')
     setExportingItems(true)
     setError('')
 
     try {
-      const params = new URLSearchParams({
-        warehouse,
-        mismatchOnly: mismatchOnly ? 'true' : 'false',
-      })
-      const response = await fetch(`${API_URL}/api/items/mismatched?${params.toString()}`)
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || `Unable to export ${exportLabel} items`)
-
-      const exportItems = data.items || []
+      let exportItems = pickedItems
+      if (!exportItems.length) {
+        const params = new URLSearchParams({
+          warehouse,
+          mismatchOnly: mismatchOnly ? 'true' : 'false',
+        })
+        const response = await fetch(`${API_URL}/api/items/mismatched?${params.toString()}`)
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || `Unable to export ${exportLabel} items`)
+        exportItems = data.items || []
+      }
       if (!exportItems.length) {
         toast.success(
           mismatchOnly
@@ -1587,6 +1700,7 @@ function App() {
         return [
           displaySku(item),
           item.name || '',
+          inventoryColisageLabel(item, systemQty),
           systemQty,
           showroom,
           resolvedDepot,
@@ -1600,15 +1714,17 @@ function App() {
 
       const safeWarehouse = warehouse.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()
       const dateStamp = new Date().toISOString().slice(0, 10)
-      const filePrefix = mismatchOnly ? 'not-matching' : 'all-items'
+      const filePrefix = pickedItems.length ? 'selected-items' : (mismatchOnly ? 'not-matching' : 'all-items')
+      const sheetName = pickedItems.length ? 'Selected items' : (mismatchOnly ? 'Not matching' : 'All items')
       downloadExcelWorkbook(
         `${filePrefix}-${safeWarehouse || 'warehouse'}-${dateStamp}.xls`,
-        mismatchOnly ? 'Not matching' : 'All items',
-        ['SKU', 'Item', 'System', 'Showroom', 'Depot', 'Total', 'Diff', 'Counted', 'Employee', 'Warehouse'],
+        sheetName,
+        ['SKU', 'Item', 'Colisage', 'System', 'Showroom', 'Depot', 'Total', 'Diff', 'Counted', 'Employee', 'Warehouse'],
         rows,
       )
+      const exportedKind = pickedItems.length ? 'selected ' : (mismatchOnly ? 'not matching ' : '')
       toast.success(
-        `Exported ${exportItems.length} ${mismatchOnly ? 'not matching ' : ''}item${exportItems.length === 1 ? '' : 's'}.`,
+        `Exported ${exportItems.length} ${exportedKind}item${exportItems.length === 1 ? '' : 's'}.`,
       )
     } catch (err) {
       setError(err.message)
@@ -1629,23 +1745,35 @@ function App() {
       return
     }
 
+    const mismatchOnly = itemFilter === 'mismatched'
+    const pickedItems = selectedLoadedItems()
     setPrintingWarehouseQrs(true)
     setError('')
 
     try {
-      const params = new URLSearchParams({ warehouse })
-      const response = await fetch(`${API_URL}/api/items/labels?${params.toString()}`)
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Unable to load warehouse items for printing')
-
-      const labelItems = data.items || []
+      let labelItems = pickedItems
       if (!labelItems.length) {
-        toast.success('There are no items to print for this warehouse.')
+        const params = new URLSearchParams({ warehouse })
+        if (mismatchOnly) params.set('mismatchOnly', 'true')
+        const response = await fetch(`${API_URL}/api/items/labels?${params.toString()}`)
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error || 'Unable to load warehouse items for printing')
+        labelItems = data.items || []
+      }
+      if (!labelItems.length) {
+        toast.success(
+          mismatchOnly
+            ? 'There are no not matching items to print for this warehouse.'
+            : 'There are no items to print for this warehouse.',
+        )
         return
       }
 
+      const printScope = pickedItems.length
+        ? 'selected'
+        : (mismatchOnly ? 'not matching' : 'warehouse')
       const confirmed = window.confirm(
-        `Print ${labelItems.length} QR ticket${labelItems.length === 1 ? '' : 's'} (45cm × 35cm) for ${warehouse}?`,
+        `Print ${labelItems.length} ${printScope} QR ticket${labelItems.length === 1 ? '' : 's'} (45cm × 35cm) for ${warehouse}?`,
       )
       if (!confirmed) return
 
@@ -1835,7 +1963,7 @@ function App() {
       setAllowedPages(nextUser.allowedPages || [])
       if (nextUser.workingWarehouse) {
         if (isAdminUser(nextUser)) {
-          setSelectedWarehouse((current) => String(current || '').trim() || nextUser.workingWarehouse)
+        setSelectedWarehouse((current) => String(current || '').trim() || nextUser.workingWarehouse)
         } else {
           setSelectedWarehouse(nextUser.workingWarehouse)
         }
@@ -1880,7 +2008,7 @@ function App() {
         setAllowedPages(data.user.allowedPages || [])
         if (data.user.workingWarehouse) {
           if (isAdminUser(data.user)) {
-            setSelectedWarehouse((current) => String(current || '').trim() || data.user.workingWarehouse)
+          setSelectedWarehouse((current) => String(current || '').trim() || data.user.workingWarehouse)
           } else {
             setSelectedWarehouse(data.user.workingWarehouse)
           }
@@ -2449,15 +2577,15 @@ function App() {
       if (options.closeQrPopup) {
         closeQrScanPopup()
       } else {
-        setSelectedItem((current) => ({
-          ...(current || {}),
-          id: current?.id || item.id,
-          system_qty: Number(data.expected ?? current?.system_qty ?? 0),
-          last_counted_qty: Number(data.counted ?? current?.last_counted_qty ?? 0),
+      setSelectedItem((current) => ({
+        ...(current || {}),
+        id: current?.id || item.id,
+        system_qty: Number(data.expected ?? current?.system_qty ?? 0),
+        last_counted_qty: Number(data.counted ?? current?.last_counted_qty ?? 0),
           last_showroom_qty: Number(data.showroom_qty ?? showroomQuantity),
           last_depot_qty: Number(data.depot_qty ?? depotQuantity),
-          counted_times: Number(current?.counted_times ?? 0) + 1,
-        }))
+        counted_times: Number(current?.counted_times ?? 0) + 1,
+      }))
         setQrScanShowroomQty(String(data.showroom_qty ?? showroomQuantity))
         setQrScanDepotQty(String(data.depot_qty ?? depotQuantity))
       }
@@ -2465,7 +2593,7 @@ function App() {
       const countedWarehouse = String(item.warehouse_name || '').trim().toLowerCase()
       const listWarehouse = String(selectedWarehouse || assignedWarehouseFor(currentUser) || '').trim().toLowerCase()
       if (!countedWarehouse || countedWarehouse === listWarehouse) {
-        await searchItems('')
+      await searchItems('')
         await loadWarehouseInventorySummary(selectedWarehouse || item.warehouse_name)
       }
       setAuditHistoryRevision((current) => current + 1)
@@ -2757,15 +2885,15 @@ function App() {
               {activeView === 'inventory' || activeView === 'logistics' || activeView === 'status-dashboard' || activeView === 'transfer' || activeView === 'demand-transfer' || activeView === 'vente-ratee' || activeView === 'qr-scan' || activeView === 'schedule' ? (
                 <div className="header-actions hidden items-center gap-3 md:flex">
                   {canSelectWarehouse ? (
-                    <select
-                      value={selectedWarehouse}
-                      onChange={(e) => setSelectedWarehouse(String(e.target.value).trim())}
-                      className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none ring-0 transition focus:border-sky-500 focus:shadow-sm"
-                    >
-                      {warehouses.length ? warehouses.map((warehouse) => (
-                        <option key={warehouse} value={warehouse}>{warehouse}</option>
-                      )) : <option value="">Select warehouse</option>}
-                    </select>
+                  <select
+                    value={selectedWarehouse}
+                    onChange={(e) => setSelectedWarehouse(String(e.target.value).trim())}
+                    className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none ring-0 transition focus:border-sky-500 focus:shadow-sm"
+                  >
+                    {warehouses.length ? warehouses.map((warehouse) => (
+                      <option key={warehouse} value={warehouse}>{warehouse}</option>
+                    )) : <option value="">Select warehouse</option>}
+                  </select>
                   ) : (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
                       {assignedWarehouse || selectedWarehouse || 'No warehouse assigned'}
@@ -2841,16 +2969,16 @@ function App() {
               />
             ) : activeView === 'qr-scan' ? (
               <>
-                <section className="space-y-4 border border-slate-200 bg-white p-4 shadow-none">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 items-center justify-center bg-sky-50 text-sky-700">
-                      <QrCode className="h-5 w-5" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold uppercase tracking-[0.18em] text-sky-600">Quick count</p>
-                      <h3 className="text-2xl font-black text-slate-900">QR scan counting</h3>
-                    </div>
+              <section className="space-y-4 border border-slate-200 bg-white p-4 shadow-none">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 items-center justify-center bg-sky-50 text-sky-700">
+                    <QrCode className="h-5 w-5" />
                   </div>
+                  <div>
+                    <p className="text-xs font-semibold uppercase tracking-[0.18em] text-sky-600">Quick count</p>
+                    <h3 className="text-2xl font-black text-slate-900">QR scan counting</h3>
+                  </div>
+                </div>
 
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                     <div id="qr-scan-target" className="min-h-[360px] w-full" />
@@ -2896,7 +3024,11 @@ function App() {
                             min="0"
                             step="1"
                             value={qrScanShowroomQty}
-                            onChange={(e) => setQrScanShowroomQty(e.target.value)}
+                            placeholder="Optional"
+                            onChange={(e) => {
+                              setQrScanShowroomQty(e.target.value)
+                              setQrScanCheckMatches(null)
+                            }}
                             className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
                           />
                         </label>
@@ -2907,7 +3039,11 @@ function App() {
                             min="0"
                             step="1"
                             value={qrScanDepotQty}
-                            onChange={(e) => setQrScanDepotQty(e.target.value)}
+                            placeholder="Optional"
+                            onChange={(e) => {
+                              setQrScanDepotQty(e.target.value)
+                              setQrScanCheckMatches(null)
+                            }}
                             className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
                           />
                         </label>
@@ -2918,17 +3054,41 @@ function App() {
                               + (Number.isInteger(parseCountPart(qrScanDepotQty)) ? parseCountPart(qrScanDepotQty) : 0)}
                           </span>
                         </div>
+                        {qrScanCheckMatches !== null && (
+                          <div
+                            role="status"
+                            className={`rounded-xl px-3 py-2.5 text-sm font-semibold ${
+                              qrScanCheckMatches
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {qrScanCheckMatches ? 'Physical quantity matches the system quantity.' : 'Physical quantity does not match the system quantity.'}
+                          </div>
+                        )}
                         <button
                           type="button"
-                          onClick={() => handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })}
-                          disabled={loading}
+                          onClick={() => {
+                            if (qrScanCheckMatches === null) {
+                              const physicalTotal = parseCountPart(qrScanShowroomQty) + parseCountPart(qrScanDepotQty)
+                              setQrScanCheckMatches(physicalTotal === Number(selectedItem.system_qty ?? 0))
+                              return
+                            }
+                            handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })
+                          }}
+                          disabled={
+                            loading
+                            || (qrScanShowroomQty === '' && qrScanDepotQty === '')
+                            || (qrScanShowroomQty !== '' && !Number.isInteger(parseCountPart(qrScanShowroomQty)))
+                            || (qrScanDepotQty !== '' && !Number.isInteger(parseCountPart(qrScanDepotQty)))
+                          }
                           className="w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          Save physical quantity
+                          {qrScanCheckMatches === null ? 'Check quantity' : 'Save physical quantity'}
                         </button>
                       </div>
                     </section>
-                  </div>
+                      </div>
                 ) : null}
                 {pendingOrderDetails && (
                   <OrderDetailsDialog
@@ -3086,15 +3246,15 @@ function App() {
                                 <StickyNote className="h-4 w-4" />
                                 {Boolean(transfer.notes) && <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-amber-500" />}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => setTransferToView(transfer)}
-                                className="inline-flex h-9 w-9 items-center justify-center border border-slate-300 bg-white/80 text-slate-700 hover:bg-white"
-                                title="View transfer details"
-                                aria-label={`View details for transfer ${transfer.reference}`}
-                              >
-                                <Eye className="h-4 w-4" />
-                              </button>
+                            <button
+                              type="button"
+                              onClick={() => setTransferToView(transfer)}
+                              className="inline-flex h-9 w-9 items-center justify-center border border-slate-300 bg-white/80 text-slate-700 hover:bg-white"
+                              title="View transfer details"
+                              aria-label={`View details for transfer ${transfer.reference}`}
+                            >
+                              <Eye className="h-4 w-4" />
+                            </button>
                               <button
                                 type="button"
                                 onClick={() => handlePrintTransferTicket(transfer)}
@@ -3205,9 +3365,9 @@ function App() {
                             <button type="button" onClick={() => !savingTransferNote && setNoteTransfer(null)} className="border border-slate-300 px-3 py-1.5 text-sm font-semibold text-slate-700">Cancel</button>
                             <button type="submit" disabled={savingTransferNote} className="bg-sky-700 px-3 py-1.5 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-50">
                               {savingTransferNote ? 'Saving...' : 'Save note'}
-                            </button>
+                              </button>
+                            </div>
                           </div>
-                        </div>
                       </form>
                     </section>
                   </div>
@@ -3261,7 +3421,7 @@ function App() {
                         label="Not matching"
                       />
                       <small>{inventorySummary.mismatchedItems} of {inventorySummary.totalItems} items</small>
-                    </div>
+                  </div>
                   </div>
                   <div className="summary-card accent-emerald summary-card-metric rounded-xl border border-slate-200 bg-white p-4 shadow-none">
                     <span className="summary-label">Counted</span>
@@ -3273,9 +3433,9 @@ function App() {
                         label="Counted"
                       />
                       <small>{inventorySummary.countedItems} of {inventorySummary.totalItems} items</small>
-                    </div>
-                  </div>
                 </div>
+                      </div>
+                    </div>
 
                 <main className="grid gap-4">
                   <section className="w-full border border-slate-200 bg-white p-4 shadow-none">
@@ -3296,10 +3456,10 @@ function App() {
                         />
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => searchItems()}
-                          disabled={loading}
+                      <button
+                        type="button"
+                        onClick={() => searchItems()}
+                        disabled={loading}
                           title="Search"
                           aria-label="Search"
                           className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-sky-600 text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
@@ -3324,8 +3484,16 @@ function App() {
                           type="button"
                           onClick={handlePrintWarehouseQrLabels}
                           disabled={printingWarehouseQrs || !selectedWarehouse}
-                          title="Print warehouse QRs"
-                          aria-label="Print warehouse QRs"
+                          title={
+                            selectedItemIds.size
+                              ? `Print QR codes for ${selectedItemIds.size} selected item${selectedItemIds.size === 1 ? '' : 's'}`
+                              : (itemFilter === 'mismatched' ? 'Print QR codes for not matching items' : 'Print warehouse QR codes')
+                          }
+                          aria-label={
+                            selectedItemIds.size
+                              ? `Print QR codes for ${selectedItemIds.size} selected items`
+                              : (itemFilter === 'mismatched' ? 'Print QR codes for not matching items' : 'Print warehouse QR codes')
+                          }
                           className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                           {printingWarehouseQrs ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <QrCode className="h-5 w-5" />}
@@ -3334,45 +3502,66 @@ function App() {
                           type="button"
                           onClick={handleExportInventoryItems}
                           disabled={exportingItems || !selectedWarehouse}
-                          title={itemFilter === 'mismatched' ? 'Export not matching items' : 'Export all items'}
-                          aria-label={itemFilter === 'mismatched' ? 'Export not matching items' : 'Export all items'}
+                          title={
+                            selectedItemIds.size
+                              ? `Export ${selectedItemIds.size} selected item${selectedItemIds.size === 1 ? '' : 's'}`
+                              : (itemFilter === 'mismatched' ? 'Export not matching items' : 'Export all items')
+                          }
+                          aria-label={
+                            selectedItemIds.size
+                              ? `Export ${selectedItemIds.size} selected items`
+                              : (itemFilter === 'mismatched' ? 'Export not matching items' : 'Export all items')
+                          }
                           className="inline-flex h-11 w-11 items-center justify-center rounded-xl bg-slate-900 text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-60"
                         >
                           {exportingItems ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <Download className="h-5 w-5" />}
-                        </button>
-                      </div>
+                      </button>
                     </div>
+                      </div>
 
                     <div
                       ref={inventoryScrollRef}
                       onScroll={handleInventoryScroll}
                       className="mt-5 max-h-[50vh] min-h-[260px] overflow-auto border border-slate-200 sm:max-h-[52vh] lg:max-h-[70vh]"
                     >
-                      <table className="w-full min-w-[960px] table-fixed border-collapse text-[14px]">
+                      <table
+                        className="inventory-reconciliation-table table-fixed border-collapse text-[14px]"
+                        style={{ width: Object.values(inventoryColumnWidths).reduce((sum, width) => sum + width, 0) }}
+                      >
                         <colgroup>
-                          <col className="w-[7%]" />
-                          <col className="w-[32%]" />
-                          <col className="w-[7%]" />
-                          <col className="w-[9%]" />
-                          <col className="w-[9%]" />
-                          <col className="w-[7%]" />
-                          <col className="w-[7%]" />
-                          <col className="w-[7%]" />
-                          <col className="w-[10%]" />
-                          <col className="w-[5%]" />
+                          {Object.entries(inventoryColumnWidths).map(([key, width]) => (
+                            <col key={key} style={{ width }} />
+                          ))}
                         </colgroup>
                         <thead className="sticky top-0 z-10 bg-slate-100">
                           <tr className="text-[11px] font-bold uppercase tracking-wide text-slate-600">
-                            <th className="px-3 py-3 text-left">SKU</th>
-                            <th className="px-3 py-3 text-left">Item</th>
-                            <th className="px-2 py-3 text-right">System</th>
-                            <th className="px-2 py-3 text-right">Showroom</th>
-                            <th className="px-2 py-3 text-right">Depot</th>
-                            <th className="px-2 py-3 text-right">Total</th>
-                            <th className="px-2 py-3 text-right">Diff</th>
-                            <th className="px-2 py-3 text-right">Counted</th>
-                            <th className="px-2 py-3 text-left">Employee</th>
-                            <th className="px-2 py-3 text-center">Act</th>
+                            <ResizableHeader width={inventoryColumnWidths.select} label="Select" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('select', event)}>
+                              <input
+                                type="checkbox"
+                                checked={items.length > 0 && items.every((item) => selectedItemIds.has(item.id))}
+                                ref={(element) => {
+                                  if (!element) return
+                                  const selectedCount = items.filter((item) => selectedItemIds.has(item.id)).length
+                                  element.indeterminate = selectedCount > 0 && selectedCount < items.length
+                                }}
+                                onChange={toggleSelectAllLoaded}
+                                disabled={!items.length}
+                                aria-label="Select all loaded items"
+                                title="Select all loaded items"
+                                className="h-4 w-4 accent-sky-600"
+                              />
+                            </ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.sku} label="SKU" className="px-3 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('sku', event)}>SKU</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.item} label="Item" className="px-3 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('item', event)}>Item</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.colisage} label="Colisage" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('colisage', event)}>Colisage</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.system} label="System" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('system', event)}>System</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.showroom} label="Showroom" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('showroom', event)}>Showroom</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.depot} label="Depot" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('depot', event)}>Depot</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.total} label="Total" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('total', event)}>Total</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.diff} label="Diff" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('diff', event)}>Diff</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.counted} label="Counted" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('counted', event)}>Counted</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.employee} label="Employee" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('employee', event)}>Employee</ResizableHeader>
+                            <ResizableHeader width={inventoryColumnWidths.act} label="Act" className="px-2 py-3 text-left" onResizeStart={(event) => startInventoryColumnResize('act', event)}>Act</ResizableHeader>
                           </tr>
                         </thead>
                         <tbody>
@@ -3389,7 +3578,7 @@ function App() {
                           const physical = (Number(showroomValue) || 0) + (Number(depotValue) || 0)
                           const systemQty = Number(item.system_qty ?? 0)
                           const diff = physical - systemQty
-                          const diffClass = diff !== 0 ? 'px-2 py-2 text-right tabular-nums font-bold text-red-600' : 'px-2 py-2 text-right tabular-nums text-slate-700'
+                          const diffClass = diff !== 0 ? 'px-2 py-1 text-left tabular-nums font-bold text-red-600' : 'px-2 py-1 text-left tabular-nums text-slate-700'
 
                           return (
                             <tr
@@ -3409,33 +3598,43 @@ function App() {
                               }}
                               tabIndex={0}
                               aria-label={`View audit log and QR code for ${item.name}`}
-                              className={`cursor-pointer border-t border-slate-200 bg-white hover:bg-sky-50 ${selectedItem?.id === item.id ? 'bg-sky-50' : ''}`}
+                              className={`cursor-pointer border-t border-slate-200 bg-white hover:bg-sky-50 ${selectedItem?.id === item.id ? 'bg-sky-50' : ''} ${selectedItemIds.has(item.id) ? 'bg-sky-50/70' : ''}`}
                             >
-                              <td className="px-3 py-2 text-slate-600">{displaySku(item)}</td>
-                              <td className="px-3 py-2 font-medium leading-snug text-slate-800" title={item.name}>{item.name}</td>
-                              <td className="px-2 py-2 text-right tabular-nums text-slate-700">{systemQty}</td>
-                              <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                              <td className="px-2 py-1 text-left" onClick={(event) => event.stopPropagation()}>
                                 <input
-                                  type="number"
-                                  min="0"
-                                  step="1"
+                                  type="checkbox"
+                                  checked={selectedItemIds.has(item.id)}
+                                  onChange={() => toggleItemSelection(item.id)}
+                                  aria-label={`Select ${item.name}`}
+                                  className="h-4 w-4 accent-sky-600"
+                                />
+                              </td>
+                              <td className="px-3 py-1 text-slate-600">{displaySku(item)}</td>
+                              <td className="truncate px-3 py-1 font-medium leading-snug text-slate-800" title={item.name}>{item.name}</td>
+                              <td className="truncate px-2 py-1 text-left tabular-nums whitespace-nowrap text-slate-700">{inventoryColisageLabel(item, systemQty)}</td>
+                              <td className="px-2 py-1 text-left tabular-nums text-slate-700">{systemQty}</td>
+                              <td className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
                                   value={showroomValue}
                                   onChange={(e) => setPhysicalQuantities((current) => ({
                                     ...current,
                                     [item.id]: { showroom: e.target.value, depot: depotValue },
                                   }))}
-                                  onKeyDown={(e) => {
-                                    if (e.key === 'Enter') {
-                                      e.preventDefault()
-                                      setSelectedItem(item)
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault()
+                                    setSelectedItem(item)
                                       handleReconcile(item, e.currentTarget.value, depotValue)
                                     }
                                   }}
-                                  className="h-8 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-right tabular-nums text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
+                                  className="h-7 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-left tabular-nums text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
                                   aria-label={`Showroom quantity for ${item.name}`}
                                 />
                               </td>
-                              <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                              <td className="px-2 py-1" onClick={(e) => e.stopPropagation()}>
                                 <input
                                   type="number"
                                   min="0"
@@ -3452,39 +3651,39 @@ function App() {
                                       handleReconcile(item, showroomValue, e.currentTarget.value)
                                     }
                                   }}
-                                  className="h-8 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-right tabular-nums text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
+                                  className="h-7 w-full rounded-md border border-slate-200 bg-slate-50 px-2 text-left tabular-nums text-slate-900 outline-none focus:border-sky-500 focus:bg-white"
                                   aria-label={`Depot quantity for ${item.name}`}
                                 />
                               </td>
-                              <td className="px-2 py-2 text-right tabular-nums font-semibold text-slate-900">{physical}</td>
+                              <td className="px-2 py-1 text-left tabular-nums font-semibold text-slate-900">{physical}</td>
                               <td className={diffClass}>{diff !== 0 ? `${diff > 0 ? '+' : '-'}${Math.abs(diff)}` : '0'}</td>
-                              <td className="px-2 py-2 text-right tabular-nums text-slate-700">{Number(item.counted_times ?? 0)}</td>
-                              <td className="truncate px-2 py-2 text-slate-700" title={item.last_counted_employee || 'Not counted'}>{item.last_counted_employee || '—'}</td>
-                              <td className="px-2 py-2 text-center">
-                                <button
-                                  type="button"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    setSelectedItem(item)
+                              <td className="px-2 py-1 text-left tabular-nums text-slate-700">{Number(item.counted_times ?? 0)}</td>
+                              <td className="truncate px-2 py-1 text-slate-700" title={item.last_counted_employee || 'Not counted'}>{item.last_counted_employee || '—'}</td>
+                              <td className="px-2 py-1 text-left">
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  setSelectedItem(item)
                                     handleReconcile(item, showroomValue, depotValue)
-                                  }}
-                                  disabled={loading || !authenticatedEmployeeId}
+                                }}
+                                disabled={loading || !authenticatedEmployeeId}
                                   className="inline-flex h-8 w-8 items-center justify-center rounded-md text-sky-600 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
-                                  title="Reconcile physical quantity"
-                                >
-                                  <PackageSearch className="h-4 w-4" />
-                                </button>
+                                title="Reconcile physical quantity"
+                              >
+                                <PackageSearch className="h-4 w-4" />
+                              </button>
                               </td>
                             </tr>
                           )
                         }) : (
                           <tr>
-                            <td colSpan={10} className="px-4 py-12 text-center text-sm text-slate-500">No items match your search.</td>
-                          </tr>
+                            <td colSpan={12} className="px-4 py-12 text-center text-sm text-slate-500">No items match your search.</td>
+                              </tr>
                         )}
                         {items.length > 0 && (loadingMoreItems || itemsHasMore) && (
                           <tr>
-                            <td colSpan={10} className="px-4 py-3 text-center text-sm text-slate-500">
+                            <td colSpan={12} className="px-4 py-3 text-center text-sm text-slate-500">
                               {loadingMoreItems ? (
                                 <span className="inline-flex items-center gap-2">
                                   <RefreshCcw className="h-4 w-4 animate-spin" />
@@ -3493,13 +3692,13 @@ function App() {
                               ) : (
                                 'Scroll to load more items'
                               )}
-                            </td>
-                          </tr>
+                                  </td>
+                                </tr>
                         )}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
+                            </tbody>
+                          </table>
+                  </div>
+                </section>
                 </main>
 
                 {itemDetailsOpen && selectedItem && (

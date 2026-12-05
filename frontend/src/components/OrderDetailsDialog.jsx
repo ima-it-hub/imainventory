@@ -17,23 +17,27 @@ function formatDate(value) {
   return date.toLocaleDateString('fr-FR')
 }
 
-function getColisageCoefficient(detail) {
-  const raw = detail.Colisage ?? detail.colisage ?? detail.Coefficient ?? detail.coefficient
+export function getColisageCoefficient(detail) {
+  const raw = detail?.Colisage ?? detail?.colisage ?? detail?.Coefficient ?? detail?.coefficient
   const coefficient = Number(raw)
   return Number.isFinite(coefficient) && coefficient > 0 ? coefficient : null
 }
 
-function formatColisage(detail) {
-  const coefficient = getColisageCoefficient(detail)
-  const quantity = Number(detail.Quantity)
-  if (!coefficient || !Number.isFinite(quantity)) return '—'
-  const packs = quantity / coefficient
-  const packsLabel = packs.toLocaleString('fr-FR', {
+export function formatPackCount(quantity, coefficient) {
+  const packs = Number(quantity) / Number(coefficient)
+  if (!Number.isFinite(packs)) return '—'
+  return packs.toLocaleString('fr-FR', {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })
+}
+
+export function formatColisage(detail) {
+  const coefficient = getColisageCoefficient(detail)
+  const quantity = Number(detail.Quantity)
+  if (!coefficient || !Number.isFinite(quantity)) return '—'
   const coefficientLabel = coefficient.toLocaleString('fr-FR', { maximumFractionDigits: 0 })
-  return `${packsLabel} x ${coefficientLabel}`
+  return `${formatPackCount(quantity, coefficient)} x ${coefficientLabel}`
 }
 
 export default function OrderDetailsDialog({

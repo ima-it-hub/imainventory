@@ -309,6 +309,11 @@ async function initializeDatabase() {
   `;
 
   await query(inventoryTable);
+  await query(`
+    ALTER TABLE inventory_items
+    ADD COLUMN IF NOT EXISTS colisage NUMERIC,
+    ADD COLUMN IF NOT EXISTS packing_label TEXT;
+  `);
   await query(employeesTable);
   await query('ALTER TABLE inventory_items DROP CONSTRAINT IF EXISTS inventory_items_source_item_oid_key;');
   await query('DROP INDEX IF EXISTS inventory_items_source_item_oid_key;');

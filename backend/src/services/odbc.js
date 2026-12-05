@@ -248,7 +248,9 @@ async function getStockSnapshot(warehouseFilter = null) {
       "COM_Brand"."Label1" AS "Marque",
       "COM_Batch"."VWAP" AS "PMP",
       sum("COM_BatchWarehouse"."LogicalQuantity") AS "Quantitedepot",
-      sum("COM_BatchWarehouse"."LogicalQuantity" * "COM_Item"."VWAP"::double precision) AS "ValeurPMP"
+      sum("COM_BatchWarehouse"."LogicalQuantity" * "COM_Item"."VWAP"::double precision) AS "ValeurPMP",
+      "p"."Coefficient" AS "Colisage",
+      "p"."Label1" AS "PackingLabel"
     FROM "COM_Batch"
       JOIN "COM_Item" ON "COM_Batch"."Item" = "COM_Item"."Oid"
       JOIN "COM_BatchWarehouse" ON "COM_BatchWarehouse"."Batch" = "COM_Batch"."Oid"
@@ -256,8 +258,9 @@ async function getStockSnapshot(warehouseFilter = null) {
       LEFT JOIN "COM_ItemFamily" ON "COM_Item"."Family" = "COM_ItemFamily"."Oid"
       LEFT JOIN "COM_ItemCategory1" ON "COM_Item"."Category1" = "COM_ItemCategory1"."Oid"
       LEFT JOIN "COM_Brand" ON "COM_Item"."Brand" = "COM_Brand"."Oid"
+      LEFT JOIN "COM_Packing" AS "p" ON "p"."Oid" = "COM_Item"."DefaultPacking"
     ${whereClause}
-    GROUP BY "COM_Item"."Oid", "COM_Item"."Label1", "COM_Batch"."Code", "COM_Batch"."BatchNum", "COM_Warehouse"."Oid", "COM_Warehouse"."Label1", "COM_Batch"."VWAP", "COM_ItemFamily"."Oid", "COM_ItemFamily"."Label1", "COM_ItemCategory1"."Oid", "COM_ItemCategory1"."Label1", "COM_Brand"."Oid", "COM_Brand"."Label1";`;
+    GROUP BY "COM_Item"."Oid", "COM_Item"."Label1", "COM_Batch"."Code", "COM_Batch"."BatchNum", "COM_Warehouse"."Oid", "COM_Warehouse"."Label1", "COM_Batch"."VWAP", "COM_ItemFamily"."Oid", "COM_ItemFamily"."Label1", "COM_ItemCategory1"."Oid", "COM_ItemCategory1"."Label1", "COM_Brand"."Oid", "COM_Brand"."Label1", "p"."Coefficient", "p"."Label1";`;
 
   return queryOdbc(sql, params);
 }

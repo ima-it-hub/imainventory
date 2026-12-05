@@ -3071,7 +3071,11 @@ function App() {
                           onClick={() => {
                             if (qrScanCheckMatches === null) {
                               const physicalTotal = parseCountPart(qrScanShowroomQty) + parseCountPart(qrScanDepotQty)
-                              setQrScanCheckMatches(physicalTotal === Number(selectedItem.system_qty ?? 0))
+                              const matchesSystemQuantity = physicalTotal === Number(selectedItem.system_qty ?? 0)
+                              setQrScanCheckMatches(matchesSystemQuantity)
+                              if (matchesSystemQuantity) {
+                                handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })
+                              }
                               return
                             }
                             handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })
@@ -3084,7 +3088,9 @@ function App() {
                           }
                           className="w-full rounded-xl bg-sky-600 px-4 py-3 text-sm font-semibold text-white hover:bg-sky-500 disabled:cursor-not-allowed disabled:opacity-60"
                         >
-                          {qrScanCheckMatches === null ? 'Check quantity' : 'Save physical quantity'}
+                          {loading && qrScanCheckMatches
+                            ? 'Saving...'
+                            : (qrScanCheckMatches === null ? 'Check quantity' : 'Save physical quantity')}
                         </button>
                       </div>
                     </section>

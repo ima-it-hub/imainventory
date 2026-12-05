@@ -1123,7 +1123,9 @@ export default function AssetManagement({ apiUrl }) {
       )}
 
       {activeDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" onClick={() => activeDialog === 'asset' ? resetForm() : setActiveDialog(null)}>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" onClick={() => {
+          if (activeDialog !== 'asset') setActiveDialog(null)
+        }}>
           <section
             role="dialog"
             aria-modal="true"

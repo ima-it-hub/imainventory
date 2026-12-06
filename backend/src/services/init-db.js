@@ -5,6 +5,7 @@ async function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS inventory_items (
       id SERIAL PRIMARY KEY,
       source_item_oid VARCHAR(255),
+      code VARCHAR(100),
       sku VARCHAR(100),
       name VARCHAR(255) NOT NULL,
       description TEXT,
@@ -311,6 +312,7 @@ async function initializeDatabase() {
   await query(inventoryTable);
   await query(`
     ALTER TABLE inventory_items
+    ADD COLUMN IF NOT EXISTS code VARCHAR(100),
     ADD COLUMN IF NOT EXISTS colisage NUMERIC,
     ADD COLUMN IF NOT EXISTS packing_label TEXT;
   `);

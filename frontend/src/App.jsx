@@ -1698,6 +1698,7 @@ function App() {
         const total = showroom + resolvedDepot
         const systemQty = Number(item.system_qty ?? 0)
         return [
+          item.code || '',
           displaySku(item),
           item.name || '',
           inventoryColisageLabel(item, systemQty),
@@ -1719,7 +1720,7 @@ function App() {
       downloadExcelWorkbook(
         `${filePrefix}-${safeWarehouse || 'warehouse'}-${dateStamp}.xls`,
         sheetName,
-        ['SKU', 'Item', 'Colisage', 'System', 'Showroom', 'Depot', 'Total', 'Diff', 'Counted', 'Employee', 'Warehouse'],
+        ['Code', 'SKU', 'Item', 'Colisage', 'System', 'Showroom', 'Depot', 'Total', 'Diff', 'Counted', 'Employee', 'Warehouse'],
         rows,
       )
       const exportedKind = pickedItems.length ? 'selected ' : (mismatchOnly ? 'not matching ' : '')

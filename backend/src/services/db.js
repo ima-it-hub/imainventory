@@ -43,6 +43,7 @@ function attachWarehouseSkuRows(rows) {
 const INVENTORY_ITEM_SELECT = `
       i.id,
       i.source_item_oid,
+      i.code,
       i.sku,
       i.name,
       i.description,
@@ -108,6 +109,7 @@ function normalizeOdbcItem(row) {
 
   return {
     source_item_oid: String(sourceId ?? 'unknown'),
+    code: String(row?.ItemCode ?? row?.itemcode ?? row?.item_code ?? '').trim(),
     sku: String(sku),
     name: String(name),
     description: `${name} synced from ODBC`,
@@ -132,11 +134,12 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
   const items = Array.from(itemsByKey.values());
   const sql = `
     INSERT INTO inventory_items (
-      source_item_oid, sku, name, description, barcode, current_quantity, unit_price, colisage, packing_label, warehouse_name, last_synced_at
+      source_item_oid, code, sku, name, description, barcode, current_quantity, unit_price, colisage, packing_label, warehouse_name, last_synced_at
     )
-    SELECT source_item_oid, sku, name, description, barcode, current_quantity, unit_price, colisage, packing_label, warehouse_name, NOW()
+    SELECT source_item_oid, code, sku, name, description, barcode, current_quantity, unit_price, colisage, packing_label, warehouse_name, NOW()
     FROM jsonb_to_recordset($1::jsonb) AS incoming(
       source_item_oid TEXT,
+      code TEXT,
       sku TEXT,
       name TEXT,
       description TEXT,
@@ -149,6 +152,7 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
     )
     ON CONFLICT (source_item_oid, warehouse_name)
     DO UPDATE SET
+      code = EXCLUDED.code,
       sku = EXCLUDED.sku,
       name = EXCLUDED.name,
       description = EXCLUDED.description,
@@ -358,4 +362,5 @@ module.exports = {
   getSystemQuantityForItem,
   attachWarehouseSku,
   attachWarehouseSkuRows,
+  normalizeOdbcItem,
 };

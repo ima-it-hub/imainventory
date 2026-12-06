@@ -235,6 +235,7 @@ async function getStockSnapshot(warehouseFilter = null) {
 
   const sql = `
     SELECT "COM_Item"."Oid" AS "OidItem",
+      "COM_Item"."Code" AS "ItemCode",
       "COM_Item"."Label1" AS "Item",
       "COM_Batch"."Code" AS codelot,
       "COM_Batch"."BatchNum" AS numlot,
@@ -260,7 +261,7 @@ async function getStockSnapshot(warehouseFilter = null) {
       LEFT JOIN "COM_Brand" ON "COM_Item"."Brand" = "COM_Brand"."Oid"
       LEFT JOIN "COM_Packing" AS "p" ON "p"."Oid" = "COM_Item"."DefaultPacking"
     ${whereClause}
-    GROUP BY "COM_Item"."Oid", "COM_Item"."Label1", "COM_Batch"."Code", "COM_Batch"."BatchNum", "COM_Warehouse"."Oid", "COM_Warehouse"."Label1", "COM_Batch"."VWAP", "COM_ItemFamily"."Oid", "COM_ItemFamily"."Label1", "COM_ItemCategory1"."Oid", "COM_ItemCategory1"."Label1", "COM_Brand"."Oid", "COM_Brand"."Label1", "p"."Coefficient", "p"."Label1";`;
+    GROUP BY "COM_Item"."Oid", "COM_Item"."Code", "COM_Item"."Label1", "COM_Batch"."Code", "COM_Batch"."BatchNum", "COM_Warehouse"."Oid", "COM_Warehouse"."Label1", "COM_Batch"."VWAP", "COM_ItemFamily"."Oid", "COM_ItemFamily"."Label1", "COM_ItemCategory1"."Oid", "COM_ItemCategory1"."Label1", "COM_Brand"."Oid", "COM_Brand"."Label1", "p"."Coefficient", "p"."Label1";`;
 
   return queryOdbc(sql, params);
 }

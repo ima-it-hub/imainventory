@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS inventory_items (
   id SERIAL PRIMARY KEY,
   source_item_oid VARCHAR(255),
+  code VARCHAR(100),
   sku VARCHAR(100),
   name VARCHAR(255) NOT NULL,
   description TEXT,

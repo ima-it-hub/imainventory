@@ -877,7 +877,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const rows = await query(
-      'SELECT id, username, password, full_name, role, allowed_pages, working_warehouse FROM users WHERE username = $1 LIMIT 1;',
+      'SELECT id, username, password, full_name, role, allowed_pages, working_warehouse FROM users WHERE LOWER(username) = LOWER($1) ORDER BY (username = $1) DESC, id ASC LIMIT 1;',
       [normalizedUsername],
     );
 
@@ -886,7 +886,9 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const user = rows[0];
-    const isAdminLogin = normalizedUsername === ADMIN_CREDENTIALS.username && normalizedPassword === ADMIN_CREDENTIALS.password;
+    const isAdminLogin = String(user.username).toLowerCase() === ADMIN_CREDENTIALS.username.toLowerCase()
+      && String(user.role).toLowerCase() === 'admin'
+      && normalizedPassword === ADMIN_CREDENTIALS.password;
     const matchesPassword = normalizedPassword === user.password;
 
     if (!isAdminLogin && !matchesPassword) {

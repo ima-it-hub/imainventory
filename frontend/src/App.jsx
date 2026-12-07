@@ -12,6 +12,7 @@ import {
   Clock3,
   Download,
   Eye,
+  FileUp,
   KeyRound,
   Menu,
   PackageSearch,
@@ -27,6 +28,7 @@ import {
   X,
 } from 'lucide-react'
 import { Html5QrcodeScanner } from 'html5-qrcode'
+import { readSheet } from 'read-excel-file/browser'
 import { warehouseSkuFor } from './lib/warehouseSku'
 import LogisticsOrders from './components/LogisticsOrders'
 import OrderStatusDashboard from './components/OrderStatusDashboard'
@@ -185,6 +187,62 @@ function downloadExcelWorkbook(filename, sheetName, headers, rows) {
   URL.revokeObjectURL(url)
 }
 
+function parseSystemQuantityImportSheet(sheetRows) {
+  const normalizeHeader = (value) => String(value ?? '')
+    .trim()
+    .toLocaleLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '')
+  const aliases = {
+    code: new Set(['code', 'itemcode', 'silwancode', 'codearticle']),
+    name: new Set(['name', 'item', 'itemname', 'label1', 'designation']),
+    quantity: new Set(['quantity', 'qty', 'qte', 'quantite', 'quantitedepot', 'systemquantity']),
+  }
+  const headerRowIndex = sheetRows.findIndex((row) => {
+    const headers = row.map(normalizeHeader)
+    return Object.keys(aliases).every((key) => headers.some((header) => aliases[key].has(header)))
+  })
+
+  if (headerRowIndex < 0) {
+    throw new Error('The Excel file must include Code, Item Name, and Quantity columns.')
+  }
+
+  const headers = sheetRows[headerRowIndex].map(normalizeHeader)
+  const indexes = Object.fromEntries(Object.keys(aliases).map((key) => [
+    key,
+    headers.findIndex((header) => aliases[key].has(header)),
+  ]))
+  const seenCodes = new Set()
+  const entries = []
+
+  sheetRows.slice(headerRowIndex + 1).forEach((row, rowIndex) => {
+    if (row.every((value) => value === null || value === undefined || (typeof value === 'string' && !value.trim()))) return
+
+    const spreadsheetRow = headerRowIndex + rowIndex + 2
+    const code = String(row[indexes.code] ?? '').trim()
+    const name = String(row[indexes.name] ?? '').trim()
+    const rawQuantity = row[indexes.quantity]
+    const quantity = typeof rawQuantity === 'string' && !rawQuantity.trim() ? NaN : Number(rawQuantity)
+
+    if (!code) throw new Error(`Item code is missing on spreadsheet row ${spreadsheetRow}.`)
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      throw new Error(`Quantity must be a whole number greater than or equal to zero on spreadsheet row ${spreadsheetRow}.`)
+    }
+
+    const normalizedCode = code.toLocaleLowerCase()
+    if (seenCodes.has(normalizedCode)) {
+      throw new Error(`Item code "${code}" appears more than once in the Excel file.`)
+    }
+    seenCodes.add(normalizedCode)
+    entries.push({ code, name, quantity })
+  })
+
+  if (!entries.length) throw new Error('The Excel file contains no item rows to import.')
+  if (entries.length > 5000) throw new Error('The Excel file cannot contain more than 5,000 item rows.')
+  return entries
+}
+
 function buildItemQrPayload(item) {
   if (!item) return JSON.stringify({ type: 'item', sku: '', id: '' })
   return JSON.stringify({
@@ -314,6 +372,7 @@ function App() {
   const [result, setResult] = useState(null)
   const [loading, setLoading] = useState(false)
   const [exportingItems, setExportingItems] = useState(false)
+  const [importingSystemQuantities, setImportingSystemQuantities] = useState(false)
   const [printingWarehouseQrs, setPrintingWarehouseQrs] = useState(false)
   const [qrScanScannerReady, setQrScanScannerReady] = useState(false)
   const [syncingItems, setSyncingItems] = useState(false)
@@ -321,6 +380,7 @@ function App() {
   const [syncingTransfers, setSyncingTransfers] = useState(false)
   const [warehouses, setWarehouses] = useState([])
   const [selectedWarehouse, setSelectedWarehouse] = useState('')
+  const systemQuantityImportInputRef = useRef(null)
   const isAdmin = isAdminUser(currentUser)
   const assignedWarehouse = assignedWarehouseFor(currentUser)
   const canSelectWarehouse = isAdmin
@@ -1731,6 +1791,53 @@ function App() {
       setError(err.message)
     } finally {
       setExportingItems(false)
+    }
+  }
+
+  async function handleImportSystemQuantities(event) {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    const warehouse = String(
+      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
+        ? assignedWarehouseFor(currentUser)
+        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+    ).trim()
+    if (!warehouse) {
+      setError('Select a warehouse before importing system quantities.')
+      event.target.value = ''
+      return
+    }
+
+    setImportingSystemQuantities(true)
+    setError('')
+    try {
+      const sheetRows = await readSheet(file)
+      const entries = parseSystemQuantityImportSheet(sheetRows)
+      const response = await fetch(`${API_URL}/api/inventory/import-system-quantities`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ warehouse, items: entries }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to import system quantities.')
+
+      await searchItems(query)
+      await loadWarehouseInventorySummary(warehouse)
+      const unmatched = Array.isArray(data.unmatched) ? data.unmatched : []
+      if (unmatched.length) {
+        const examples = unmatched.slice(0, 5).map((item) => item.code).join(', ')
+        toast.error(
+          `Imported ${data.updated} item row${data.updated === 1 ? '' : 's'}; ${unmatched.length} code${unmatched.length === 1 ? '' : 's'} were not found in ${warehouse}${examples ? `: ${examples}` : ''}${unmatched.length > 5 ? ', ...' : ''}.`,
+        )
+      } else {
+        toast.success(`Imported system quantities for ${data.updated} item${data.updated === 1 ? '' : 's'} in ${warehouse}.`)
+      }
+    } catch (err) {
+      setError(err.message || 'Unable to import system quantities.')
+    } finally {
+      setImportingSystemQuantities(false)
+      event.target.value = ''
     }
   }
 
@@ -3505,6 +3612,24 @@ function App() {
                         >
                           {printingWarehouseQrs ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <QrCode className="h-5 w-5" />}
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => systemQuantityImportInputRef.current?.click()}
+                          disabled={importingSystemQuantities || !selectedWarehouse}
+                          title="Import system quantities from Excel"
+                          aria-label="Import system quantities from Excel"
+                          className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {importingSystemQuantities ? <RefreshCcw className="h-5 w-5 animate-spin" /> : <FileUp className="h-5 w-5" />}
+                        </button>
+                        <input
+                          ref={systemQuantityImportInputRef}
+                          type="file"
+                          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                          onChange={handleImportSystemQuantities}
+                          className="hidden"
+                          aria-label="Choose Excel file for system quantity import"
+                        />
                         <button
                           type="button"
                           onClick={handleExportInventoryItems}

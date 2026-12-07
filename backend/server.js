@@ -13,6 +13,8 @@ const {
   getSystemQuantityForItem,
   syncOdbcToSupabase,
   attachWarehouseSkuRows,
+  normalizeSystemQuantityImportRows,
+  importSystemQuantities,
 } = require('./src/services/db');
 const {
   getStockSnapshot,
@@ -3095,6 +3097,28 @@ app.post('/api/sync/odbc-to-supabase', async (req, res) => {
   } catch (error) {
     console.error('ODBC-to-Supabase sync failed:', error);
     res.status(500).json({ error: 'Unable to sync ODBC stock to Supabase', details: error.message });
+  }
+});
+
+app.post('/api/inventory/import-system-quantities', async (req, res) => {
+  const warehouse = String(req.body?.warehouse || '').trim();
+  if (!warehouse) {
+    return res.status(400).json({ error: 'Select a warehouse before importing quantities.' });
+  }
+
+  let entries;
+  try {
+    entries = normalizeSystemQuantityImportRows(req.body?.items);
+  } catch (error) {
+    return res.status(400).json({ error: error.message });
+  }
+
+  try {
+    const result = await importSystemQuantities(warehouse, entries);
+    res.json({ ...result, warehouse });
+  } catch (error) {
+    console.error('System quantity import failed:', error);
+    res.status(500).json({ error: 'Unable to import system quantities', details: error.message });
   }
 });
 

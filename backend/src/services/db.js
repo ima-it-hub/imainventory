@@ -122,6 +122,34 @@ function normalizeOdbcItem(row) {
   };
 }
 
+function normalizeSystemQuantityImportRows(rows) {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > 5000) {
+    throw new Error('The import must contain between 1 and 5,000 item rows.');
+  }
+
+  const seenCodes = new Set();
+  return rows.map((row, index) => {
+    const code = String(row?.code ?? '').trim();
+    const name = String(row?.name ?? '').trim();
+    const rawQuantity = row?.quantity;
+    const quantity = typeof rawQuantity === 'string' && !rawQuantity.trim()
+      ? NaN
+      : Number(rawQuantity);
+
+    if (!code) throw new Error(`Item code is missing on import row ${index + 1}.`);
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      throw new Error(`Quantity must be a whole number greater than or equal to zero on import row ${index + 1}.`);
+    }
+
+    const normalizedCode = code.toLocaleLowerCase();
+    if (seenCodes.has(normalizedCode)) {
+      throw new Error(`The item code "${code}" appears more than once in the import file.`);
+    }
+    seenCodes.add(normalizedCode);
+    return { code, name, quantity };
+  });
+}
+
 async function syncOdbcToSupabase(warehouseFilter = null) {
   const rows = await getStockSnapshot(warehouseFilter);
   const itemsByKey = new Map();
@@ -171,6 +199,32 @@ async function syncOdbcToSupabase(warehouseFilter = null) {
   }
 
   return (rows || []).length;
+}
+
+async function importSystemQuantities(warehouseName, entries) {
+  const warehouse = String(warehouseName || '').trim();
+  if (!warehouse) throw new Error('Select a warehouse before importing quantities.');
+
+  const sql = `
+    WITH imported AS (
+      SELECT code, quantity
+      FROM jsonb_to_recordset($2::jsonb) AS row_data(code TEXT, quantity INTEGER)
+    )
+    UPDATE inventory_items AS i
+    SET current_quantity = imported.quantity,
+        last_synced_at = NOW()
+    FROM imported
+    WHERE LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($1))
+      AND LOWER(TRIM(i.code)) = LOWER(TRIM(imported.code))
+    RETURNING i.code;
+  `;
+  const updatedRows = await query(sql, [warehouse, JSON.stringify(entries)]);
+  const matchedCodes = new Set(updatedRows.map((row) => String(row.code || '').trim().toLocaleLowerCase()));
+  const unmatched = entries
+    .filter((entry) => !matchedCodes.has(entry.code.toLocaleLowerCase()))
+    .map(({ code, name }) => ({ code, name }));
+
+  return { updated: updatedRows.length, unmatched };
 }
 
 function resolveSearchLimit(limit, fallback = 30) {
@@ -363,4 +417,6 @@ module.exports = {
   attachWarehouseSku,
   attachWarehouseSkuRows,
   normalizeOdbcItem,
+  normalizeSystemQuantityImportRows,
+  importSystemQuantities,
 };

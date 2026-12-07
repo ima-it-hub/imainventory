@@ -1881,7 +1881,7 @@ function App() {
         ? 'selected'
         : (mismatchOnly ? 'not matching' : 'warehouse')
       const confirmed = window.confirm(
-        `Print ${labelItems.length} ${printScope} QR ticket${labelItems.length === 1 ? '' : 's'} (45cm × 35cm) for ${warehouse}?`,
+        `Print ${labelItems.length} ${printScope} QR ticket${labelItems.length === 1 ? '' : 's'} (58 mm × 45 mm) for ${warehouse}?`,
       )
       if (!confirmed) return
 
@@ -1918,39 +1918,40 @@ function App() {
                 color: #0f172a;
               }
               @page {
-                size: 45cm 35cm;
+                size: 58mm 45mm;
                 margin: 0;
               }
               .ticket {
-                width: 45cm;
-                height: 35cm;
-                padding: 1.8cm 2cm;
+                width: 58mm;
+                height: 45mm;
+                padding: 1mm 2mm;
                 display: flex;
                 flex-direction: column;
                 align-items: center;
                 justify-content: center;
                 text-align: center;
-                page-break-after: always;
                 break-after: page;
+                break-inside: avoid;
+                overflow: hidden;
               }
               .ticket:last-child {
-                page-break-after: auto;
                 break-after: auto;
               }
               .qr {
-                width: 22cm;
-                height: 22cm;
+                width: 27mm;
+                height: 27mm;
                 object-fit: contain;
               }
               h1 {
-                margin: 0.8cm 0 0.3cm;
-                font-size: 42pt;
-                line-height: 1.15;
-                max-width: 41cm;
+                margin: 0.8mm 0 0.3mm;
+                font-size: 7.5pt;
+                line-height: 1.1;
+                max-width: 54mm;
+                overflow-wrap: anywhere;
               }
               p {
-                margin: 0.15cm 0 0;
-                font-size: 28pt;
+                margin: 0.2mm 0 0;
+                font-size: 5.5pt;
                 font-weight: 700;
                 letter-spacing: 0.04em;
                 text-transform: uppercase;

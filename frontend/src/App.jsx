@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   Boxes,
+  Building2,
   CalendarRange,
   ChevronLeft,
   ChevronRight,
@@ -36,6 +37,7 @@ import DriversManagement from './components/DriversManagement'
 import DeliverySchedule from './components/DeliverySchedule'
 import UserAccessManagement from './components/UserAccessManagement'
 import AssetManagement from './components/AssetManagement'
+import RentManagement from './components/RentManagement'
 import TeamTasks from './components/TeamTasks'
 import InventoryItemDetailsDialog from './components/InventoryItemDetailsDialog'
 import OrderDetailsDialog, { formatColisage } from './components/OrderDetailsDialog'
@@ -717,6 +719,7 @@ function App() {
     { key: 'drivers', label: 'Drivers', icon: UserRound },
     { key: 'schedule', label: 'Delivery plan', icon: CalendarRange },
     { key: 'assets', label: 'Assets', icon: Boxes },
+    { key: 'rents', label: 'Rents', icon: Building2 },
     { key: 'team-tasks', label: 'To-do list', icon: ClipboardList },
     { key: 'access', label: 'Access', icon: KeyRound },
   ]
@@ -2639,6 +2642,22 @@ function App() {
     return quantity
   }
 
+  function keptCountPart(item, field) {
+    const showroom = Number(item?.last_showroom_qty ?? 0)
+    const depot = Number(item?.last_depot_qty ?? 0)
+    const total = Number(item?.last_counted_qty ?? 0)
+    const safeShowroom = Number.isInteger(showroom) && showroom >= 0 ? showroom : 0
+    const safeDepot = Number.isInteger(depot) && depot >= 0 ? depot : 0
+    const safeTotal = Number.isInteger(total) && total >= 0 ? total : 0
+    if (field === 'depot' && safeShowroom === 0 && safeDepot === 0 && safeTotal !== 0) return safeTotal
+    return field === 'showroom' ? safeShowroom : safeDepot
+  }
+
+  function resolveScanQuantity(value, item, field) {
+    if (value === '' || value === null || value === undefined) return keptCountPart(item, field)
+    return parseCountPart(value)
+  }
+
   async function handleReconcile(item, showroomQty, depotQty, options = {}) {
     if (!item) {
       setError('Choose an item and enter the showroom and depot quantities before reconciling.')
@@ -2858,7 +2877,7 @@ function App() {
   }
 
   const visibleSidebarPages = sidebarPages.filter((page) => {
-    const isAdminVisiblePage = ['access', 'assets', 'transfer', 'demand-transfer', 'vente-ratee', 'status-dashboard', 'statistics', 'team-tasks'].includes(page.key)
+    const isAdminVisiblePage = ['access', 'assets', 'rents', 'transfer', 'demand-transfer', 'vente-ratee', 'status-dashboard', 'statistics', 'team-tasks'].includes(page.key)
     return isAdminVisiblePage
       ? currentUser?.role === 'admin' || allowedPages.includes(page.key)
       : allowedPages.includes(page.key)
@@ -2943,7 +2962,7 @@ function App() {
             />
           ) : null}
 
-          <div className="main-panel flex min-h-screen w-full flex-1 flex-col space-y-2 px-2 pt-3 md:px-3 md:pt-4 lg:pl-[234px] lg:pr-4 lg:pt-4">
+          <div className={`main-panel flex w-full flex-1 flex-col space-y-2 px-2 pt-3 md:px-3 md:pt-4 lg:pl-[234px] lg:pr-4 lg:pt-4 ${activeView === 'rents' ? 'h-screen max-h-screen overflow-hidden pb-4' : 'min-h-screen'}`}>
             <header className="app-header flex flex-col gap-3 border-b border-slate-200 bg-white p-3 md:flex-row md:items-center md:justify-between">
               <div className="brand-wrap flex items-center gap-3">
                 <button
@@ -2960,6 +2979,8 @@ function App() {
                       ? 'Inventory Reconciliation'
                       : activeView === 'assets'
                         ? 'Asset Management'
+                      : activeView === 'rents'
+                        ? 'Rent management'
                       : activeView === 'drivers'
                         ? 'Drivers Management'
                         : activeView === 'schedule'
@@ -3043,6 +3064,8 @@ function App() {
 
             {activeView === 'assets' ? (
               <AssetManagement apiUrl={API_URL} />
+            ) : activeView === 'rents' ? (
+              <RentManagement apiUrl={API_URL} />
             ) : activeView === 'demand-transfer' ? (
               <DemandTransfer
                 demands={demandTransfers}
@@ -3159,8 +3182,8 @@ function App() {
                         <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700">
                           <span className="font-medium text-slate-500">Total physical</span>
                           <span className="ml-2 text-lg font-black text-slate-900">
-                            {(Number.isInteger(parseCountPart(qrScanShowroomQty)) ? parseCountPart(qrScanShowroomQty) : 0)
-                              + (Number.isInteger(parseCountPart(qrScanDepotQty)) ? parseCountPart(qrScanDepotQty) : 0)}
+                            {(Number.isInteger(resolveScanQuantity(qrScanShowroomQty, selectedItem, 'showroom')) ? resolveScanQuantity(qrScanShowroomQty, selectedItem, 'showroom') : 0)
+                              + (Number.isInteger(resolveScanQuantity(qrScanDepotQty, selectedItem, 'depot')) ? resolveScanQuantity(qrScanDepotQty, selectedItem, 'depot') : 0)}
                           </span>
                         </div>
                         {qrScanCheckMatches !== null && (
@@ -3178,16 +3201,18 @@ function App() {
                         <button
                           type="button"
                           onClick={() => {
+                            const showroomQuantity = resolveScanQuantity(qrScanShowroomQty, selectedItem, 'showroom')
+                            const depotQuantity = resolveScanQuantity(qrScanDepotQty, selectedItem, 'depot')
                             if (qrScanCheckMatches === null) {
-                              const physicalTotal = parseCountPart(qrScanShowroomQty) + parseCountPart(qrScanDepotQty)
+                              const physicalTotal = showroomQuantity + depotQuantity
                               const matchesSystemQuantity = physicalTotal === Number(selectedItem.system_qty ?? 0)
                               setQrScanCheckMatches(matchesSystemQuantity)
                               if (matchesSystemQuantity) {
-                                handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })
+                                handleReconcile(selectedItem, showroomQuantity, depotQuantity, { closeQrPopup: true })
                               }
                               return
                             }
-                            handleReconcile(selectedItem, qrScanShowroomQty, qrScanDepotQty, { closeQrPopup: true })
+                            handleReconcile(selectedItem, showroomQuantity, depotQuantity, { closeQrPopup: true })
                           }}
                           disabled={
                             loading

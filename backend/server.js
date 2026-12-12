@@ -1414,6 +1414,246 @@ app.delete('/api/drivers/:id', async (req, res) => {
   }
 });
 
+const RENT_SELECT = `
+  id,
+  name,
+  place,
+  monthly_price AS "monthlyPrice",
+  to_char(start_date, 'YYYY-MM-DD') AS "startDate",
+  to_char(end_date, 'YYYY-MM-DD') AS "endDate",
+  notes,
+  created_at AS "createdAt"
+`;
+
+function parseRentPayload(body) {
+  const name = String(body?.name || '').trim();
+  const place = String(body?.place || '').trim();
+  const monthlyPrice = Number(body?.monthlyPrice);
+  const startDate = String(body?.startDate || '').trim();
+  const endDate = String(body?.endDate || '').trim();
+  const notes = String(body?.notes || '').trim();
+
+  if (!name || !place || !startDate) {
+    return { error: 'Name, place, and start date are required.' };
+  }
+  if (!Number.isFinite(monthlyPrice) || monthlyPrice < 0) {
+    return { error: 'Monthly price must be a number greater than or equal to zero.' };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate) || (endDate && !/^\d{4}-\d{2}-\d{2}$/.test(endDate))) {
+    return { error: 'Dates must use the YYYY-MM-DD format.' };
+  }
+  if (endDate && endDate < startDate) {
+    return { error: 'End date cannot be before the start date.' };
+  }
+
+  return {
+    name,
+    place,
+    monthlyPrice,
+    startDate,
+    endDate: endDate || null,
+    notes,
+  };
+}
+
+const RENT_PAYMENT_SELECT = `
+  id,
+  rent_id AS "rentId",
+  to_char(paid_on, 'YYYY-MM-DD') AS "paidOn",
+  to_char(coverage_start, 'YYYY-MM-DD') AS "coverageStart",
+  months_covered AS "monthsCovered",
+  payment_type AS "paymentType",
+  amount,
+  notes,
+  created_at AS "createdAt"
+`;
+
+async function attachRentPayments(rents) {
+  if (!rents.length) return rents;
+  const payments = await query(`SELECT ${RENT_PAYMENT_SELECT} FROM rent_payments ORDER BY coverage_start ASC, id ASC;`);
+  const byRent = new Map();
+  for (const payment of payments) {
+    const list = byRent.get(payment.rentId) || [];
+    list.push(payment);
+    byRent.set(payment.rentId, list);
+  }
+  const amounts = await query(`
+    SELECT rent_id AS "rentId", to_char(month_start, 'YYYY-MM-DD') AS month, amount
+    FROM rent_month_amounts
+    ORDER BY month_start ASC;
+  `);
+  const amountsByRent = new Map();
+  for (const row of amounts) {
+    const list = amountsByRent.get(row.rentId) || [];
+    list.push({ month: row.month, amount: Number(row.amount) });
+    amountsByRent.set(row.rentId, list);
+  }
+  return rents.map((rent) => ({
+    ...rent,
+    payments: byRent.get(rent.id) || [],
+    monthAmounts: amountsByRent.get(rent.id) || [],
+  }));
+}
+
+app.get('/api/rents', async (_req, res) => {
+  try {
+    const rents = await attachRentPayments(await query(`SELECT ${RENT_SELECT} FROM rents ORDER BY start_date DESC, name ASC;`));
+    res.json({ rents, count: rents.length });
+  } catch (error) {
+    console.error('Rents fetch failed:', error);
+    res.status(500).json({ error: 'Unable to fetch rents', details: error.message });
+  }
+});
+
+app.post('/api/rents/:id/payments', async (req, res) => {
+  try {
+    const rentId = Number(req.params.id);
+    if (!Number.isInteger(rentId) || rentId <= 0) {
+      return res.status(400).json({ error: 'Rent id must be a positive integer.' });
+    }
+
+    const paidOn = String(req.body?.paidOn || '').trim();
+    const coverageStart = String(req.body?.coverageStart || '').trim();
+    const paymentType = String(req.body?.paymentType || 'advance').trim() === 'past' ? 'past' : 'advance';
+    const monthsCovered = Number(req.body?.monthsCovered);
+    const amount = Number(req.body?.amount);
+    const notes = String(req.body?.notes || '').trim();
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(paidOn) || !/^\d{4}-\d{2}-\d{2}$/.test(coverageStart)) {
+      return res.status(400).json({ error: 'Payment and coverage dates must use the YYYY-MM-DD format.' });
+    }
+    if (!Number.isInteger(monthsCovered) || monthsCovered < 1 || monthsCovered > 60) {
+      return res.status(400).json({ error: 'Months covered must be a whole number from 1 to 60.' });
+    }
+    if (!Number.isFinite(amount) || amount < 0) {
+      return res.status(400).json({ error: 'Payment amount must be a number greater than or equal to zero.' });
+    }
+    if (paymentType === 'past') {
+      const covered = new Date(`${coverageStart}T00:00:00`);
+      const now = new Date();
+      const coveredIndex = covered.getFullYear() * 12 + covered.getMonth();
+      const currentIndex = now.getFullYear() * 12 + now.getMonth();
+      if (!Number.isFinite(covered.getTime()) || coveredIndex >= currentIndex) {
+        return res.status(400).json({ error: 'A past-month payment must cover a month that has already passed.' });
+      }
+    }
+
+    const rent = await query('SELECT id FROM rents WHERE id = $1;', [rentId]);
+    if (!rent.length) return res.status(404).json({ error: 'Rent not found.' });
+
+    const rows = await query(`
+      INSERT INTO rent_payments (rent_id, paid_on, coverage_start, months_covered, amount, notes, payment_type)
+      VALUES ($1, $2, date_trunc('month', $3::date)::date, $4, $5, $6, $7)
+      RETURNING ${RENT_PAYMENT_SELECT};
+    `, [rentId, paidOn, coverageStart, monthsCovered, amount, notes, paymentType]);
+
+    res.status(201).json({ payment: rows[0], message: 'Payment recorded.' });
+  } catch (error) {
+    console.error('Rent payment creation failed:', error);
+    res.status(500).json({ error: 'Unable to record rent payment', details: error.message });
+  }
+});
+
+app.delete('/api/rent-payments/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const rows = await query(`DELETE FROM rent_payments WHERE id = $1 RETURNING ${RENT_PAYMENT_SELECT};`, [id]);
+    if (!rows.length) return res.status(404).json({ error: 'Payment not found.' });
+    res.json({ deleted: rows[0], message: 'Payment deleted.' });
+  } catch (error) {
+    console.error('Rent payment deletion failed:', error);
+    res.status(500).json({ error: 'Unable to delete rent payment', details: error.message });
+  }
+});
+
+app.put('/api/rents/:id/month-amount', async (req, res) => {
+  try {
+    const rentId = Number(req.params.id);
+    const month = String(req.body?.month || '').trim();
+    const amount = Number(req.body?.amount);
+    if (!Number.isInteger(rentId) || rentId <= 0) {
+      return res.status(400).json({ error: 'Rent id must be a positive integer.' });
+    }
+    if (!/^\d{4}-\d{2}$/.test(month)) {
+      return res.status(400).json({ error: 'Month must use the YYYY-MM format.' });
+    }
+    if (!Number.isFinite(amount) || amount < 0) {
+      return res.status(400).json({ error: 'Amount must be a number greater than or equal to zero.' });
+    }
+
+    const rent = await query('SELECT id FROM rents WHERE id = $1;', [rentId]);
+    if (!rent.length) return res.status(404).json({ error: 'Rent not found.' });
+
+    const rows = await query(`
+      INSERT INTO rent_month_amounts (rent_id, month_start, amount)
+      VALUES ($1, ($2 || '-01')::date, $3)
+      ON CONFLICT (rent_id, month_start)
+      DO UPDATE SET amount = EXCLUDED.amount
+      RETURNING to_char(month_start, 'YYYY-MM-DD') AS month, amount;
+    `, [rentId, month, amount]);
+
+    res.json({ monthAmount: { month: rows[0].month, amount: Number(rows[0].amount) }, message: 'Month amount updated.' });
+  } catch (error) {
+    console.error('Rent month amount update failed:', error);
+    res.status(500).json({ error: 'Unable to update month amount', details: error.message });
+  }
+});
+
+app.post('/api/rents', async (req, res) => {
+  try {
+    const payload = parseRentPayload(req.body);
+    if (payload.error) return res.status(400).json({ error: payload.error });
+
+    const rows = await query(`
+      INSERT INTO rents (name, place, monthly_price, start_date, end_date, notes)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING ${RENT_SELECT};
+    `, [payload.name, payload.place, payload.monthlyPrice, payload.startDate, payload.endDate, payload.notes]);
+
+    res.status(201).json({ rent: rows[0], message: 'Rent created successfully.' });
+  } catch (error) {
+    console.error('Rent creation failed:', error);
+    res.status(500).json({ error: 'Unable to create rent', details: error.message });
+  }
+});
+
+app.put('/api/rents/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: 'Rent id must be a positive integer.' });
+    }
+
+    const payload = parseRentPayload(req.body);
+    if (payload.error) return res.status(400).json({ error: payload.error });
+
+    const rows = await query(`
+      UPDATE rents
+      SET name = $1, place = $2, monthly_price = $3, start_date = $4, end_date = $5, notes = $6
+      WHERE id = $7
+      RETURNING ${RENT_SELECT};
+    `, [payload.name, payload.place, payload.monthlyPrice, payload.startDate, payload.endDate, payload.notes, id]);
+
+    if (!rows.length) return res.status(404).json({ error: 'Rent not found.' });
+    res.json({ rent: rows[0], message: 'Rent updated successfully.' });
+  } catch (error) {
+    console.error('Rent update failed:', error);
+    res.status(500).json({ error: 'Unable to update rent', details: error.message });
+  }
+});
+
+app.delete('/api/rents/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const rows = await query(`DELETE FROM rents WHERE id = $1 RETURNING ${RENT_SELECT};`, [id]);
+    if (!rows.length) return res.status(404).json({ error: 'Rent not found.' });
+    res.json({ deleted: rows[0], message: 'Rent deleted successfully.' });
+  } catch (error) {
+    console.error('Rent deletion failed:', error);
+    res.status(500).json({ error: 'Unable to delete rent', details: error.message });
+  }
+});
+
 app.get('/api/logistics/orders', async (req, res) => {
   try {
     const warehouseFilter = String(req.query.warehouse || '').trim();

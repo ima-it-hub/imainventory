@@ -14,6 +14,7 @@ const pageDefinitions = [
   { key: 'drivers', label: 'Drivers' },
   { key: 'schedule', label: 'Delivery plan' },
   { key: 'assets', label: 'Assets' },
+  { key: 'rents', label: 'Rents' },
 ]
 
 export default function UserAccessManagement({

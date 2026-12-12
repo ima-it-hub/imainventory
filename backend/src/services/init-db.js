@@ -72,6 +72,43 @@ async function initializeDatabase() {
     );
   `;
 
+  const rentsTable = `
+    CREATE TABLE IF NOT EXISTS rents (
+      id SERIAL PRIMARY KEY,
+      name VARCHAR(255) NOT NULL,
+      place VARCHAR(255) NOT NULL,
+      monthly_price NUMERIC(12,2) NOT NULL,
+      start_date DATE NOT NULL,
+      end_date DATE,
+      notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `;
+
+  const rentMonthAmountsTable = `
+    CREATE TABLE IF NOT EXISTS rent_month_amounts (
+      id SERIAL PRIMARY KEY,
+      rent_id INTEGER NOT NULL REFERENCES rents(id) ON DELETE CASCADE,
+      month_start DATE NOT NULL,
+      amount NUMERIC(12,2) NOT NULL,
+      UNIQUE (rent_id, month_start)
+    );
+  `;
+
+  const rentPaymentsTable = `
+    CREATE TABLE IF NOT EXISTS rent_payments (
+      id SERIAL PRIMARY KEY,
+      rent_id INTEGER NOT NULL REFERENCES rents(id) ON DELETE CASCADE,
+      paid_on DATE NOT NULL,
+      coverage_start DATE NOT NULL,
+      months_covered INTEGER NOT NULL CHECK (months_covered > 0),
+      payment_type VARCHAR(20) NOT NULL DEFAULT 'advance',
+      amount NUMERIC(12,2) NOT NULL,
+      notes TEXT,
+      created_at TIMESTAMP DEFAULT NOW()
+    );
+  `;
+
   const deliveryScheduleTable = `
     CREATE TABLE IF NOT EXISTS delivery_schedule (
       id SERIAL PRIMARY KEY,
@@ -341,6 +378,13 @@ async function initializeDatabase() {
       AND COALESCE(physical_quantity, 0) <> 0;
   `);
   await query(driversTable);
+  await query(rentsTable);
+  await query(rentMonthAmountsTable);
+  await query(rentPaymentsTable);
+  await query(`
+    ALTER TABLE rent_payments
+    ADD COLUMN IF NOT EXISTS payment_type VARCHAR(20) NOT NULL DEFAULT 'advance';
+  `);
   await query(deliveryScheduleTable);
   await query('ALTER TABLE delivery_schedule ADD COLUMN IF NOT EXISTS warehouse_name VARCHAR(255);');
   await query(usersTable);

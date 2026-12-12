@@ -3454,18 +3454,24 @@ app.get('/api/inventory/items/:itemId/audit-history', async (req, res) => {
 
     const history = await query(`
       SELECT
-        audit.id,
-        audit.expected_qty AS "systemQuantity",
-        audit.counted_qty AS "enteredQuantity",
-        audit.delta_qty AS "differenceQuantity",
-        audit.status,
-        audit.employee_id AS "employeeId",
-        COALESCE(NULLIF(BTRIM(employee.name), ''), audit.employee_id, '—') AS "employeeName",
-        audit.created_at AS "createdAt"
-      FROM audit_history AS audit
-      LEFT JOIN employees AS employee ON employee.employee_id = audit.employee_id
-      WHERE audit.item_id = $1
-      ORDER BY audit.created_at DESC
+        pc.id,
+        pc.expected_quantity AS "systemQuantity",
+        pc.physical_quantity AS "enteredQuantity",
+        COALESCE(pc.showroom_quantity, 0) AS "showroomQuantity",
+        CASE
+          WHEN COALESCE(pc.showroom_quantity, 0) = 0 AND COALESCE(pc.depot_quantity, 0) = 0
+            THEN COALESCE(pc.physical_quantity, 0)
+          ELSE COALESCE(pc.depot_quantity, 0)
+        END AS "depotQuantity",
+        pc.difference_quantity AS "differenceQuantity",
+        pc.status,
+        pc.employee_id AS "employeeId",
+        COALESCE(NULLIF(BTRIM(employee.name), ''), pc.employee_id, '—') AS "employeeName",
+        pc.created_at AS "createdAt"
+      FROM physical_counts AS pc
+      LEFT JOIN employees AS employee ON employee.employee_id = pc.employee_id
+      WHERE pc.item_id = $1
+      ORDER BY pc.created_at DESC
       LIMIT 50;
     `, [itemId]);
 

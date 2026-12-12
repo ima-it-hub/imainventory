@@ -83,10 +83,10 @@ export default function InventoryItemDetailsDialog({
               <p role="alert" className="py-8 text-center text-sm text-rose-700">{auditHistoryError}</p>
             ) : auditHistory.length ? (
               <div className="max-h-[55vh] overflow-auto border border-slate-200">
-                <table className="w-full min-w-[480px] text-left text-xs">
+                <table className="w-full min-w-[560px] text-left text-xs">
                   <thead className="sticky top-0 bg-slate-50 text-slate-500">
                     <tr>
-                      {['System', 'Entered', 'Difference', 'Employee', 'Date'].map((label) => (
+                      {['System', 'Showroom', 'Depot', 'Difference', 'Employee', 'Date'].map((label) => (
                         <th key={label} className="border-b border-slate-200 px-2 py-2 font-semibold">{label}</th>
                       ))}
                     </tr>
@@ -95,7 +95,8 @@ export default function InventoryItemDetailsDialog({
                     {auditHistory.map((entry) => (
                       <tr key={entry.id} className="border-b border-slate-100">
                         <td className="px-2 py-2 text-slate-700">{entry.systemQuantity}</td>
-                        <td className="px-2 py-2 font-semibold text-slate-900">{entry.enteredQuantity}</td>
+                        <td className="px-2 py-2 font-semibold text-slate-900">{entry.showroomQuantity ?? 0}</td>
+                        <td className="px-2 py-2 font-semibold text-slate-900">{entry.depotQuantity ?? entry.enteredQuantity ?? 0}</td>
                         <td className={`px-2 py-2 font-semibold ${Number(entry.differenceQuantity) ? 'text-rose-700' : 'text-emerald-700'}`}>
                           {Number(entry.differenceQuantity) > 0 ? '+' : ''}{entry.differenceQuantity}
                         </td>

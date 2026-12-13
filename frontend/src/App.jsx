@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   BarChart3,
+  LineChart,
   Boxes,
   Building2,
   CalendarRange,
@@ -38,6 +39,7 @@ import DeliverySchedule from './components/DeliverySchedule'
 import UserAccessManagement from './components/UserAccessManagement'
 import AssetManagement from './components/AssetManagement'
 import RentManagement from './components/RentManagement'
+import TcrReport from './components/TcrReport'
 import TeamTasks from './components/TeamTasks'
 import InventoryItemDetailsDialog from './components/InventoryItemDetailsDialog'
 import OrderDetailsDialog, { formatColisage } from './components/OrderDetailsDialog'
@@ -720,6 +722,7 @@ function App() {
     { key: 'schedule', label: 'Delivery plan', icon: CalendarRange },
     { key: 'assets', label: 'Assets', icon: Boxes },
     { key: 'rents', label: 'Rents', icon: Building2 },
+    { key: 'tcr', label: 'TCR', icon: LineChart },
     { key: 'team-tasks', label: 'To-do list', icon: ClipboardList },
     { key: 'access', label: 'Access', icon: KeyRound },
   ]
@@ -2877,7 +2880,7 @@ function App() {
   }
 
   const visibleSidebarPages = sidebarPages.filter((page) => {
-    const isAdminVisiblePage = ['access', 'assets', 'rents', 'transfer', 'demand-transfer', 'vente-ratee', 'status-dashboard', 'statistics', 'team-tasks'].includes(page.key)
+    const isAdminVisiblePage = ['access', 'assets', 'rents', 'tcr', 'transfer', 'demand-transfer', 'vente-ratee', 'status-dashboard', 'statistics', 'team-tasks'].includes(page.key)
     return isAdminVisiblePage
       ? currentUser?.role === 'admin' || allowedPages.includes(page.key)
       : allowedPages.includes(page.key)
@@ -2962,8 +2965,8 @@ function App() {
             />
           ) : null}
 
-          <div className={`main-panel flex w-full flex-1 flex-col space-y-2 px-2 pt-3 md:px-3 md:pt-4 lg:pl-[234px] lg:pr-4 lg:pt-4 ${activeView === 'rents' ? 'h-screen max-h-screen overflow-hidden pb-4' : 'min-h-screen'}`}>
-            <header className="app-header flex flex-col gap-3 border-b border-slate-200 bg-white p-3 md:flex-row md:items-center md:justify-between">
+          <div className={`main-panel flex w-full flex-1 flex-col space-y-2 px-2 pt-3 md:px-3 md:pt-4 lg:pl-[234px] lg:pr-4 lg:pt-4 ${activeView === 'tcr' ? 'h-screen max-h-screen overflow-hidden pb-3' : 'min-h-screen'}`}>
+            <header className="app-header flex shrink-0 flex-col gap-3 border-b border-slate-200 bg-white p-3 md:flex-row md:items-center md:justify-between">
               <div className="brand-wrap flex items-center gap-3">
                 <button
                   type="button"
@@ -2981,6 +2984,8 @@ function App() {
                         ? 'Asset Management'
                       : activeView === 'rents'
                         ? 'Rent management'
+                      : activeView === 'tcr'
+                        ? 'TCR'
                       : activeView === 'drivers'
                         ? 'Drivers Management'
                         : activeView === 'schedule'
@@ -3066,6 +3071,8 @@ function App() {
               <AssetManagement apiUrl={API_URL} />
             ) : activeView === 'rents' ? (
               <RentManagement apiUrl={API_URL} />
+            ) : activeView === 'tcr' ? (
+              <TcrReport apiUrl={API_URL} />
             ) : activeView === 'demand-transfer' ? (
               <DemandTransfer
                 demands={demandTransfers}

@@ -1,4 +1,4 @@
-import { Pencil, Plus, Trash2, X } from 'lucide-react'
+import { Pencil, Plus, Trash2, Wallet, X } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useToast } from './ToastProvider'
 
@@ -72,8 +72,6 @@ function monthCharge(rent, year, monthIndex) {
   return { days, daysInMonth: monthLength, amount: override == null ? roundMoney(calculated) : override }
 }
 
-const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
-
 function addMonths(date, count) {
   return new Date(date.getFullYear(), date.getMonth() + count, 1)
 }
@@ -81,6 +79,69 @@ function addMonths(date, count) {
 function formatMonth(date) {
   if (!date) return '—'
   return date.toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })
+}
+
+function formatSheetDate(value) {
+  const date = parseDate(value)
+  if (!date) return '—'
+  const day = String(date.getDate()).padStart(2, '0')
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  return `${day}-${month}-${date.getFullYear()}`
+}
+
+function formatRemainingMonths(value) {
+  if (value == null) return '—'
+  const months = Math.round(Number(value))
+  if (!Number.isFinite(months) || months <= 0) return '0'
+  return String(months)
+}
+
+function remainingMonthsInPeriod(start, end, now) {
+  if (!end) return null
+  if (end < now) return 0
+  const startMonth = start ? new Date(start.getFullYear(), start.getMonth(), 1) : new Date(now.getFullYear(), now.getMonth(), 1)
+  const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+  const from = currentMonth > startMonth ? currentMonth : startMonth
+  const endMonth = new Date(end.getFullYear(), end.getMonth(), 1)
+  if (from > endMonth) return 0
+  return (endMonth.getFullYear() - from.getFullYear()) * 12 + (endMonth.getMonth() - from.getMonth()) + 1
+}
+
+function rentPosition(rent, now = todayDate()) {
+  const start = parseDate(rent.startDate)
+  const price = roundMoney(rent.monthlyPrice)
+  const end = parseDate(rent.endDate)
+  const finished = Boolean(end && end < now)
+  if (!start || !Number.isFinite(price)) {
+    return { price: 0, advance: 0, credit: 0, remainingMonths: 0, finished }
+  }
+
+  const currentMonth = new Date(now.getFullYear(), now.getMonth(), 1)
+  const lastPast = addMonths(currentMonth, -1)
+  const periodEndMonth = end ? new Date(end.getFullYear(), end.getMonth(), 1) : lastPast
+  const consumeUntil = periodEndMonth < lastPast ? periodEndMonth : lastPast
+  let pool = roundMoney((rent.payments || []).reduce((sum, payment) => sum + Number(payment.amount || 0), 0))
+  let credit = 0
+  let cursor = new Date(start.getFullYear(), start.getMonth(), 1)
+  while (cursor <= consumeUntil) {
+    const charge = monthCharge(rent, cursor.getFullYear(), cursor.getMonth())
+    if (charge.amount > 0) {
+      const applied = roundMoney(Math.min(pool, charge.amount))
+      pool = roundMoney(pool - applied)
+      const uncovered = roundMoney(charge.amount - applied)
+      if (uncovered > 0.009) credit = roundMoney(credit + uncovered)
+    }
+    cursor = addMonths(cursor, 1)
+  }
+
+  const advance = pool > 0.009 ? pool : 0
+  return {
+    price,
+    advance,
+    credit,
+    remainingMonths: remainingMonthsInPeriod(start, end, now),
+    finished,
+  }
 }
 
 function monthKey(year, monthIndex) {
@@ -236,7 +297,6 @@ export default function RentManagement({ apiUrl }) {
   const [rents, setRents] = useState([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
-  const [amountDrafts, setAmountDrafts] = useState({})
   const [error, setError] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editingId, setEditingId] = useState(null)
@@ -250,10 +310,7 @@ export default function RentManagement({ apiUrl }) {
     amount: '',
     notes: '',
   })
-  const [cardFilter, setCardFilter] = useState('due')
   const now = todayDate()
-  const [filterYear, setFilterYear] = useState('all')
-  const [filterMonth, setFilterMonth] = useState('all')
   const [nameFilter, setNameFilter] = useState('')
 
   async function loadRents() {
@@ -263,7 +320,9 @@ export default function RentManagement({ apiUrl }) {
       const response = await fetch(`${apiUrl}/api/rents`)
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Unable to load rents')
-      setRents(data.rents || [])
+      const nextRents = data.rents || []
+      setRents(nextRents)
+      return nextRents
     } catch (err) {
       setError(err.message)
     } finally {
@@ -275,87 +334,15 @@ export default function RentManagement({ apiUrl }) {
     loadRents()
   }, [apiUrl])
 
-  const historyRows = useMemo(() => {
-    const currentIndex = now.getFullYear() * 12 + now.getMonth()
+  const sheetRows = useMemo(() => {
     const scopedRents = nameFilter
       ? rents.filter((rent) => String(rent.name || '') === nameFilter)
       : rents
-    return scopedRents.flatMap((rent) => {
-      const start = parseDate(rent.startDate)
-      if (!start) return []
-      const end = parseDate(rent.endDate)
-      const covered = coveredMonths(rent)
-      let last = new Date(now.getFullYear(), now.getMonth(), 1)
-      if (end && new Date(end.getFullYear(), end.getMonth(), 1) < last) {
-        last = new Date(end.getFullYear(), end.getMonth(), 1)
-      }
-      covered.forEach((_, key) => {
-        const [year, month] = key.split('-').map(Number)
-        const date = new Date(year, month, 1)
-        if (date > last) last = date
-      })
-      if (filterYear !== 'all' && filterMonth !== 'all') {
-        const selected = new Date(Number(filterYear), Number(filterMonth), 1)
-        if (selected > last) last = selected
-      }
-
-      const entries = []
-      let cursor = new Date(start.getFullYear(), start.getMonth(), 1)
-      while (cursor <= last) {
-        const year = cursor.getFullYear()
-        const month = cursor.getMonth()
-        const yearMatches = filterYear === 'all' || year === Number(filterYear)
-        const monthMatches = filterMonth === 'all' || month === Number(filterMonth)
-        const charge = monthCharge(rent, year, month)
-        if (yearMatches && monthMatches && charge.amount > 0) {
-          const cover = covered.get(monthKey(year, month))
-          const monthIndex = year * 12 + month
-          let bucket = 'due'
-          if (cover && monthIndex < currentIndex) bucket = 'past'
-          else if (cover) bucket = 'advance'
-          else if (monthIndex < currentIndex) bucket = 'unpaid'
-          entries.push({
-            ...rent,
-            historyKey: `${rent.id}-${year}-${month}`,
-            period: new Date(year, month, 1),
-            monthDays: charge.days,
-            monthLength: charge.daysInMonth,
-            monthAmount: bucket === 'advance' || bucket === 'past' ? cover.amount : charge.amount,
-            dueAmount: charge.amount,
-            payment: cover?.payment || null,
-            bucket,
-          })
-        }
-        cursor = addMonths(cursor, 1)
-      }
-      return entries
-    })
-  }, [rents, filterYear, filterMonth, nameFilter, now])
-
-  const visibleRows = historyRows.filter((rent) => {
-    if (cardFilter === 'advance' && rent.bucket !== 'advance') return false
-    if (cardFilter === 'past' && rent.bucket !== 'past') return false
-    if (cardFilter === 'unpaid' && rent.bucket !== 'unpaid') return false
-    return true
-  })
-  const dueTotal = historyRows.reduce((sum, rent) => sum + rent.dueAmount, 0)
-  const advanceTotal = historyRows.reduce((sum, rent) => sum + (rent.bucket === 'advance' ? rent.monthAmount : 0), 0)
-  const pastPaidTotal = historyRows.reduce((sum, rent) => sum + (rent.bucket === 'past' ? rent.monthAmount : 0), 0)
-  const unpaidTotal = historyRows.reduce((sum, rent) => sum + (rent.bucket === 'unpaid' ? rent.dueAmount : 0), 0)
-  const yearOptions = useMemo(() => {
-    const years = new Set([now.getFullYear() - 1, now.getFullYear(), now.getFullYear() + 1])
-    rents.forEach((rent) => {
-      const start = parseDate(rent.startDate)
-      const end = parseDate(rent.endDate)
-      if (start) years.add(start.getFullYear())
-      if (end) years.add(end.getFullYear())
-      ;(rent.payments || []).forEach((payment) => {
-        const coverage = parseDate(payment.coverageStart)
-        if (coverage) years.add(coverage.getFullYear())
-      })
-    })
-    return [...years].sort((a, b) => a - b)
-  }, [rents, now])
+    return scopedRents.map((rent) => ({ ...rent, ...rentPosition(rent, now) }))
+  }, [rents, nameFilter, now])
+  const priceTotal = sheetRows.reduce((sum, rent) => sum + rent.price, 0)
+  const advanceTotal = sheetRows.reduce((sum, rent) => sum + rent.advance, 0)
+  const creditTotal = sheetRows.reduce((sum, rent) => sum + rent.credit, 0)
   const nameOptions = useMemo(() => {
     return [...new Set(rents.map((rent) => String(rent.name || '').trim()).filter(Boolean))]
       .sort((a, b) => a.localeCompare(b, 'fr'))
@@ -443,12 +430,8 @@ export default function RentManagement({ apiUrl }) {
     }))
   }
 
-  function openPayment() {
-    if (!rents.length) {
-      toast.error('Add a rent before recording a payment.')
-      return
-    }
-    choosePaymentRent(rents[0])
+  function openPayment(rent) {
+    choosePaymentRent(rent)
     setPaymentOpen(true)
   }
 
@@ -462,18 +445,15 @@ export default function RentManagement({ apiUrl }) {
   async function savePayment(event) {
     event.preventDefault()
     if (!paymentRent) return
-    const draft = {
-      ...paymentForm,
-      amount: Number(paymentForm.amount),
-      paymentType: paymentTypeFor(paymentForm.coverageStart),
-    }
-    const slices = slicesForPayment(paymentRent, draft)
-    if (!slices.length) {
-      const message = 'This amount does not cover any unpaid month from the selected start.'
+    const amount = roundMoney(paymentForm.amount)
+    if (!Number.isFinite(amount) || amount <= 0) {
+      const message = 'Enter a payment amount greater than zero.'
       setError(message)
       toast.error(message)
       return
     }
+    const today = todayDate()
+    const paidOn = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
     setSaving(true)
     setError('')
     try {
@@ -481,19 +461,27 @@ export default function RentManagement({ apiUrl }) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          paidOn: paymentForm.paidOn,
-          coverageStart: coverageStartFor(new Date(slices[0].year, slices[0].month, 1)),
-          monthsCovered: slices.length,
-          paymentType: draft.paymentType,
-          amount: Number(paymentForm.amount),
-          notes: paymentForm.notes,
+          paidOn,
+          coverageStart: paidOn,
+          monthsCovered: 1,
+          paymentType: 'advance',
+          amount,
+          notes: '',
         }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Unable to record payment')
-      toast.success(`Payment covers ${slices.length} month${slices.length === 1 ? '' : 's'}.`)
-      setPaymentOpen(false)
-      await loadRents()
+      const position = rentPosition(paymentRent)
+      const fromCredit = roundMoney(Math.min(position.credit, amount))
+      const toAdvance = roundMoney(amount - fromCredit)
+      toast.success(fromCredit > 0 && toAdvance > 0
+        ? `${money(fromCredit)} taken from credit. ${money(toAdvance)} added to avance.`
+        : fromCredit > 0
+          ? `${money(fromCredit)} taken from credit.`
+          : `${money(toAdvance)} added to avance.`)
+      const nextRents = await loadRents()
+      const refreshed = (nextRents || []).find((item) => item.id === paymentRent.id)
+      if (refreshed) choosePaymentRent(refreshed)
     } catch (err) {
       setError(err.message)
       toast.error(err.message)
@@ -516,48 +504,6 @@ export default function RentManagement({ apiUrl }) {
     }
   }
 
-  function amountValue(row) {
-    if (Object.prototype.hasOwnProperty.call(amountDrafts, row.historyKey)) return amountDrafts[row.historyKey]
-    return roundMoney(row.dueAmount).toFixed(2)
-  }
-
-  async function saveMonthAmount(row) {
-    const raw = amountValue(row).trim().replace(',', '.')
-    const amount = roundMoney(raw)
-    setAmountDrafts((current) => {
-      const next = { ...current }
-      delete next[row.historyKey]
-      return next
-    })
-    if (!Number.isFinite(amount) || amount < 0) {
-      toast.error('Amount must be zero or more.')
-      return
-    }
-    if (Math.abs(amount - roundMoney(row.dueAmount)) < 0.001) return
-    const month = `${row.period.getFullYear()}-${String(row.period.getMonth() + 1).padStart(2, '0')}`
-    try {
-      const response = await fetch(`${apiUrl}/api/rents/${row.id}/month-amount`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ month, amount }),
-      })
-      const data = await response.json()
-      if (!response.ok) throw new Error(data.error || 'Unable to update amount')
-      setRents((current) => current.map((rent) => {
-        if (rent.id !== row.id) return rent
-        const monthAmounts = [...(rent.monthAmounts || [])]
-        const index = monthAmounts.findIndex((item) => String(item.month || '').slice(0, 7) === month)
-        const nextAmount = { month: data.monthAmount?.month || `${month}-01`, amount }
-        if (index >= 0) monthAmounts[index] = nextAmount
-        else monthAmounts.push(nextAmount)
-        return { ...rent, monthAmounts }
-      }))
-    } catch (err) {
-      setError(err.message)
-      toast.error(err.message)
-    }
-  }
-
   async function deleteRent(rent) {
     if (!window.confirm(`Delete the rent for ${rent.name}?`)) return
     setError('')
@@ -574,147 +520,84 @@ export default function RentManagement({ apiUrl }) {
   }
 
   return (
-    <section className="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden">
-      <div className="grid shrink-0 gap-3 md:grid-cols-4">
+    <section className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {[
-          ['due', 'Due', dueTotal, 'accent-amber', 'All rent months in this view'],
-          ['advance', 'Paid in front', advanceTotal, 'accent-emerald', 'Still covering this month or later'],
-          ['past', 'Paid past month', pastPaidTotal, 'accent-blue', 'Months that have already passed'],
-          ['unpaid', 'Still to collect', unpaidTotal, 'accent-amber', 'Past months that were not paid'],
-        ].map(([filter, label, total, accent, hint]) => (
-          <button
-            key={filter}
-            type="button"
-            onClick={() => setCardFilter(filter)}
-            className={`summary-card ${accent} rounded-xl border bg-white p-4 text-left ${cardFilter === filter ? 'border-slate-900 ring-2 ring-slate-900' : 'border-slate-200'}`}
-          >
+          ['Prix', priceTotal, 'accent-blue', 'Monthly price of the rents in this view'],
+          ['Avance', advanceTotal, 'accent-emerald', 'Prepaid balance after passed months'],
+          ['Credit', creditTotal, 'accent-amber', 'Passed months not covered by the advance'],
+        ].map(([label, total, accent, hint]) => (
+          <div key={label} className={`summary-card ${accent} border border-slate-200 bg-white p-4`}>
             <span className="summary-label">{label}</span>
-            <strong>{money(total)}</strong>
+            <strong className="text-lg">{money(total)}</strong>
             <small>{hint}</small>
-          </button>
+          </div>
         ))}
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden border border-slate-200 bg-white p-4">
-        <div className="mb-4 flex shrink-0 flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <div className="flex flex-nowrap items-center gap-2">
-            <select
-              value={nameFilter}
-              onChange={(event) => setNameFilter(event.target.value)}
-              aria-label="Filter by name"
-              className="w-56 shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
-            >
-              <option value="">All names</option>
-              {nameOptions.map((name) => (
-                <option key={name} value={name}>{name}</option>
-              ))}
-            </select>
-            <select
-              value={String(filterMonth)}
-              onChange={(event) => setFilterMonth(event.target.value === 'all' ? 'all' : Number(event.target.value))}
-              aria-label="Filter by month"
-              className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
-            >
-              <option value="all">All months</option>
-              {monthNames.map((name, index) => (
-                <option key={name} value={index}>{name}</option>
-              ))}
-            </select>
-            <select
-              value={String(filterYear)}
-              onChange={(event) => setFilterYear(event.target.value === 'all' ? 'all' : Number(event.target.value))}
-              aria-label="Filter by year"
-              className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-800"
-            >
-              <option value="all">All years</option>
-              {yearOptions.map((year) => (
-                <option key={year} value={year}>{year}</option>
-              ))}
-            </select>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={openCreate}
-              className="inline-flex items-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 text-sm font-semibold text-white hover:bg-sky-500"
-            >
-              <Plus className="h-4 w-4" />
-              Add rent
-            </button>
-            <button
-              type="button"
-              onClick={openPayment}
-              className="inline-flex items-center gap-2 rounded-xl border border-emerald-700 bg-white px-4 py-2.5 text-sm font-semibold text-emerald-800 hover:bg-emerald-50"
-            >
-              <Plus className="h-4 w-4" />
-              Add payment
-            </button>
-          </div>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="inline-flex items-center gap-2 text-sm font-semibold text-slate-700">
+          Name
+          <select
+            value={nameFilter}
+            onChange={(event) => setNameFilter(event.target.value)}
+            aria-label="Filter by name"
+            className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900 outline-none focus:border-sky-600"
+          >
+            <option value="">All names</option>
+            {nameOptions.map((name) => (
+              <option key={name} value={name}>{name}</option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          onClick={openCreate}
+          className="inline-flex items-center gap-2 rounded-md bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800"
+        >
+          <Plus className="h-4 w-4" />
+          Add rent
+        </button>
+      </div>
 
+      <section className="border border-slate-200 bg-white p-4">
+        <h2 className="mb-3 text-base font-bold text-slate-900">Rents</h2>
         {error ? <p role="alert" className="mb-3 text-sm text-rose-700">{error}</p> : null}
-
-        <div className="min-h-0 flex-1 overflow-auto border border-slate-200">
-          <table className="w-full min-w-[980px] border-collapse text-left text-sm">
-            <thead className="sticky top-0 z-10 bg-slate-100 text-[11px] font-bold uppercase tracking-wide text-slate-600">
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[880px] border-collapse text-left text-sm">
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
               <tr>
-                {['Name', 'Place', 'Period', 'Monthly price', 'Start', 'End', 'Amount', 'Days', 'Payment', ''].map((label) => (
-                  <th key={label || 'actions'} className="border border-slate-200 px-3 py-2">{label}</th>
+                {['Lieu', 'Durée restante', 'Prix', 'Avance', 'Credit', 'Période', 'Actions'].map((label) => (
+                  <th key={label} className="border-b border-slate-200 px-3 py-2 font-semibold">{label}</th>
                 ))}
               </tr>
             </thead>
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={10} className="border border-slate-200 px-3 py-10 text-center text-slate-500">Loading rents...</td>
+                  <td colSpan={7} className="px-3 py-10 text-center text-slate-500">Loading rents...</td>
                 </tr>
-              ) : visibleRows.length ? visibleRows.map((rent) => (
-                <tr key={rent.historyKey} className="odd:bg-white even:bg-slate-50/70">
-                  <td className="border border-slate-200 px-3 py-2 font-medium text-slate-900">
-                    {rent.name}
-                    {rent.notes ? <p className="mt-1 text-xs font-normal text-slate-500">{rent.notes}</p> : null}
+              ) : sheetRows.length ? sheetRows.map((rent) => (
+                <tr key={rent.id} className="border-b border-slate-100 hover:bg-slate-50">
+                  <td className="px-3 py-3">
+                    <div className="font-semibold text-slate-900">{rent.name}</div>
+                    {rent.place && rent.place !== rent.name ? <div className="text-xs text-slate-500">{rent.place}</div> : null}
+                    {rent.finished ? <span className="mt-1 inline-flex rounded-md border border-amber-300 bg-amber-100 px-2 py-0.5 text-xs font-semibold text-amber-800">Period finished — update</span> : null}
                   </td>
-                  <td className="border border-slate-200 px-3 py-2 text-slate-700">{rent.place}</td>
-                  <td className="border border-slate-200 px-3 py-2 text-slate-700">{formatMonth(rent.period)}</td>
-                  <td className="border border-slate-200 px-3 py-2 tabular-nums text-slate-800">{money(rent.monthlyPrice)}</td>
-                  <td className="border border-slate-200 px-3 py-2 text-slate-700">{formatDate(rent.startDate)}</td>
-                  <td className="border border-slate-200 px-3 py-2 text-slate-700">{formatDate(rent.endDate)}</td>
-                  <td className="border border-slate-200 px-3 py-2">
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="text"
-                        inputMode="decimal"
-                        value={amountValue(rent)}
-                        aria-label={`Amount for ${rent.name} ${formatMonth(rent.period)}`}
-                        onChange={(event) => setAmountDrafts((current) => ({ ...current, [rent.historyKey]: event.target.value }))}
-                        onBlur={() => saveMonthAmount(rent)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') event.currentTarget.blur()
-                        }}
-                        className="w-32 rounded border border-slate-200 bg-white px-2 py-1 text-right text-sm font-semibold tabular-nums text-slate-900 outline-none focus:border-sky-500"
-                      />
-                      <span className="text-xs font-medium text-slate-500">DZD</span>
-                    </div>
-                  </td>
-                  <td className="border border-slate-200 px-3 py-2 tabular-nums text-slate-600">{rent.monthDays}/{rent.monthLength}</td>
-                  <td className="border border-slate-200 px-3 py-2">
-                    {rent.payment ? (
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="rounded-full bg-sky-100 px-2 py-1 text-xs font-bold text-sky-800">Paid on {formatDate(rent.payment.paidOn)}</span>
-                        <button type="button" onClick={() => deletePayment(rent.payment)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50" title="Remove payment" aria-label="Remove payment">
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      </div>
-                    ) : (
-                      <span className={`rounded-full px-2 py-1 text-xs font-bold ${rent.bucket === 'unpaid' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800'}`}>{rent.bucket === 'unpaid' ? 'Not paid' : 'Not due yet'}</span>
-                    )}
-                  </td>
-                  <td className="border border-slate-200 px-2 py-2">
-                    <div className="flex items-center justify-end gap-1">
-                      <button type="button" onClick={() => openEdit(rent)} className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-600 hover:bg-slate-100" title="Edit rent">
+                  <td className="px-3 py-3 text-center font-semibold tabular-nums text-slate-900">{formatRemainingMonths(rent.remainingMonths)}</td>
+                  <td className="px-3 py-3 text-right font-medium text-slate-900">{money(rent.price)}</td>
+                  <td className="px-3 py-3 text-right text-slate-700">{rent.advance > 0 ? money(rent.advance) : '—'}</td>
+                  <td className="px-3 py-3 text-right text-slate-700">{rent.credit > 0 ? money(rent.credit) : '—'}</td>
+                  <td className="px-3 py-3 whitespace-nowrap text-slate-700">{formatSheetDate(rent.startDate)} au {rent.endDate ? formatSheetDate(rent.endDate) : '—'}</td>
+                  <td className="px-3 py-3">
+                    <div className="flex gap-2">
+                      <button type="button" onClick={() => openPayment(rent)} className="inline-flex h-9 w-9 items-center justify-center border border-emerald-200 text-emerald-700 hover:bg-emerald-50" title="Manage payments" aria-label="Manage payments">
+                        <Wallet className="h-4 w-4" />
+                      </button>
+                      <button type="button" onClick={() => openEdit(rent)} className="inline-flex h-9 w-9 items-center justify-center border border-slate-200 text-slate-700 hover:bg-slate-100" title="Edit rent" aria-label="Edit rent">
                         <Pencil className="h-4 w-4" />
                       </button>
-                      <button type="button" onClick={() => deleteRent(rent)} className="inline-flex h-8 w-8 items-center justify-center rounded-md text-rose-600 hover:bg-rose-50" title="Delete rent">
+                      <button type="button" onClick={() => deleteRent(rent)} className="inline-flex h-9 w-9 items-center justify-center border border-rose-200 text-rose-700 hover:bg-rose-50" title="Delete rent" aria-label="Delete rent">
                         <Trash2 className="h-4 w-4" />
                       </button>
                     </div>
@@ -722,71 +605,68 @@ export default function RentManagement({ apiUrl }) {
                 </tr>
               )) : (
                 <tr>
-                  <td colSpan={10} className="border border-slate-200 px-3 py-10 text-center text-slate-500">No rents for this filter.</td>
+                  <td colSpan={7} className="px-3 py-10 text-center text-slate-500">No rents for this filter.</td>
                 </tr>
               )}
+              {sheetRows.length ? (
+                <tr className="font-semibold text-slate-900">
+                  <td className="px-3 py-3" colSpan={2}>Total</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{money(priceTotal)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{money(advanceTotal)}</td>
+                  <td className="px-3 py-3 text-right tabular-nums">{money(creditTotal)}</td>
+                  <td className="px-3 py-3" colSpan={2} />
+                </tr>
+              ) : null}
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       {paymentOpen && paymentRent ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4" onClick={() => setPaymentOpen(false)}>
           <form
             onSubmit={savePayment}
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="w-full max-w-xl border border-slate-200 bg-white p-4 shadow-2xl"
           >
-            <div className="mb-4 flex items-center justify-between">
+            <div className="mb-3 flex items-start justify-between gap-3">
               <div>
-                <h3 className="text-xl font-black text-slate-900">Add payment</h3>
+                <h3 className="text-base font-bold text-slate-900">Payments</h3>
+                <p className="text-sm text-slate-500">{paymentRent.name}{paymentRent.place ? ` · ${paymentRent.place}` : ''}</p>
               </div>
-              <button type="button" onClick={() => setPaymentOpen(false)} className="inline-flex h-8 w-8 items-center justify-center border border-slate-200 text-slate-600 hover:bg-slate-100" aria-label="Close">
+              <button type="button" onClick={() => setPaymentOpen(false)} className="inline-flex h-8 w-8 items-center justify-center border border-slate-200 text-slate-600 hover:bg-slate-50" aria-label="Close">
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2">
-              <label className="block text-sm font-semibold text-slate-700 sm:col-span-2">
-                Rent
-                <select
-                  required
-                  value={paymentRent.id}
-                  onChange={(event) => {
-                    const rent = rents.find((item) => String(item.id) === event.target.value)
-                    if (rent) choosePaymentRent(rent, true)
-                  }}
-                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500"
-                >
-                  {rents.map((rent) => (
-                    <option key={rent.id} value={rent.id}>{rent.name} · {rent.place}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="block text-sm font-semibold text-slate-700">
-                Paid on
-                <input required type="date" value={paymentForm.paidOn} onChange={(event) => setPaymentForm((current) => ({ ...current, paidOn: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
-              </label>
-              <label className="block text-sm font-semibold text-slate-700">
-                First covered month
-                <input required type="month" value={paymentForm.coverageStart.slice(0, 7)} onChange={(event) => updateCoverageStart(event.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
-              </label>
-              <label className="block text-sm font-semibold text-slate-700 sm:col-span-2">
-                Amount paid (DZD)
-                <input required type="number" min="0" step="0.01" value={paymentForm.amount} onChange={(event) => setPaymentForm((current) => ({ ...current, amount: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
-                <span className="mt-1 block text-xs font-normal text-slate-500">
-                  {paymentRent && Number(paymentForm.amount) > 0
-                    ? coverageDescription(paymentRent, { ...paymentForm, amount: Number(paymentForm.amount), paymentType: paymentTypeFor(paymentForm.coverageStart) })
-                    : 'Enter the amount. Covered months follow the monthly price. Money left after past months continues into upcoming months.'}
-                </span>
-              </label>
-              <label className="block text-sm font-semibold text-slate-700 sm:col-span-2">
-                Notes
-                <input value={paymentForm.notes} onChange={(event) => setPaymentForm((current) => ({ ...current, notes: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
-              </label>
+            <div className="mb-4 max-h-40 space-y-1 overflow-auto">
+              {(rents.find((rent) => rent.id === paymentRent.id)?.payments || []).length ? rents.find((rent) => rent.id === paymentRent.id).payments.map((payment) => (
+                <div key={payment.id} className="flex items-center justify-between border border-slate-200 px-3 py-2 text-sm">
+                  <span>{money(payment.amount)} · paid on {formatDate(payment.paidOn)}</span>
+                  <button type="button" onClick={() => deletePayment(payment)} className="inline-flex h-9 w-9 items-center justify-center border border-rose-200 text-rose-700 hover:bg-rose-50" title="Remove payment" aria-label="Remove payment">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                </div>
+              )) : <p className="text-sm text-slate-500">No payments yet.</p>}
             </div>
+            <label className="block text-sm font-semibold text-slate-700">
+              Amount paid (DZD)
+              <input required type="number" min="0" step="0.01" value={paymentForm.amount} onChange={(event) => setPaymentForm((current) => ({ ...current, amount: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
+              <span className="mt-1 block text-xs font-normal text-slate-500">
+                {(() => {
+                  const amount = Number(paymentForm.amount)
+                  if (!paymentRent || !Number.isFinite(amount) || amount <= 0) {
+                    return 'Enter the amount. It is taken from the credit first. Anything left is added to the avance.'
+                  }
+                  const position = rentPosition(rents.find((rent) => rent.id === paymentRent.id) || paymentRent)
+                  const fromCredit = roundMoney(Math.min(position.credit, amount))
+                  const toAdvance = roundMoney(amount - fromCredit)
+                  return `${money(fromCredit)} will be taken from credit. ${money(toAdvance)} will be added to avance.`
+                })()}
+              </span>
+            </label>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setPaymentOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-              <button type="submit" disabled={saving} className="rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:opacity-60">
+              <button type="button" onClick={() => setPaymentOpen(false)} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+              <button type="submit" disabled={saving} className="rounded-md bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-60">
                 {saving ? 'Saving...' : 'Record payment'}
               </button>
             </div>
@@ -799,43 +679,43 @@ export default function RentManagement({ apiUrl }) {
           <form
             onSubmit={saveRent}
             onClick={(event) => event.stopPropagation()}
-            className="w-full max-w-xl border border-slate-200 bg-white p-5 shadow-2xl"
+            className="w-full max-w-xl border border-slate-200 bg-white p-4 shadow-2xl"
           >
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="text-xl font-black text-slate-900">{editingId ? 'Edit rent' : 'Add rent'}</h3>
-              <button type="button" onClick={() => setFormOpen(false)} className="inline-flex h-8 w-8 items-center justify-center border border-slate-200 text-slate-600 hover:bg-slate-100" aria-label="Close">
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <h3 className="text-base font-bold text-slate-900">{editingId ? 'Edit rent' : 'Add rent'}</h3>
+              <button type="button" onClick={() => setFormOpen(false)} className="inline-flex h-8 w-8 items-center justify-center border border-slate-200 text-slate-600 hover:bg-slate-50" aria-label="Close">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block text-sm font-semibold text-slate-700">
                 Name
-                <input required value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
+                <input required value={form.name} onChange={(event) => setForm((current) => ({ ...current, name: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
               </label>
               <label className="block text-sm font-semibold text-slate-700">
                 Place
-                <input required value={form.place} onChange={(event) => setForm((current) => ({ ...current, place: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
+                <input required value={form.place} onChange={(event) => setForm((current) => ({ ...current, place: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
               </label>
               <label className="block text-sm font-semibold text-slate-700 sm:col-span-2">
                 Monthly price (DZD)
-                <input required type="number" min="0" step="0.01" value={form.monthlyPrice} onChange={(event) => setForm((current) => ({ ...current, monthlyPrice: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
+                <input required type="number" min="0" step="0.01" value={form.monthlyPrice} onChange={(event) => setForm((current) => ({ ...current, monthlyPrice: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
               </label>
               <label className="block text-sm font-semibold text-slate-700">
                 Start date
-                <input required type="date" value={form.startDate} onChange={(event) => setForm((current) => ({ ...current, startDate: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
+                <input required type="date" value={form.startDate} onChange={(event) => setForm((current) => ({ ...current, startDate: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
               </label>
               <label className="block text-sm font-semibold text-slate-700">
                 End date
-                <input type="date" value={form.endDate} onChange={(event) => setForm((current) => ({ ...current, endDate: event.target.value }))} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
+                <input type="date" value={form.endDate} onChange={(event) => setForm((current) => ({ ...current, endDate: event.target.value }))} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
               </label>
               <label className="block text-sm font-semibold text-slate-700 sm:col-span-2">
                 Notes
-                <textarea value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} rows={3} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 font-normal outline-none focus:border-sky-500" />
+                <textarea value={form.notes} onChange={(event) => setForm((current) => ({ ...current, notes: event.target.value }))} rows={3} className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-normal outline-none focus:border-sky-600" />
               </label>
             </div>
             <div className="mt-4 flex justify-end gap-2">
-              <button type="button" onClick={() => setFormOpen(false)} className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
-              <button type="submit" disabled={saving} className="rounded-lg bg-sky-600 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-500 disabled:opacity-60">
+              <button type="button" onClick={() => setFormOpen(false)} className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">Cancel</button>
+              <button type="submit" disabled={saving} className="rounded-md bg-sky-700 px-4 py-2 text-sm font-semibold text-white hover:bg-sky-800 disabled:opacity-60">
                 {saving ? 'Saving...' : 'Save'}
               </button>
             </div>

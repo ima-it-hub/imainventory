@@ -15,6 +15,7 @@ const pageDefinitions = [
   { key: 'schedule', label: 'Delivery plan' },
   { key: 'assets', label: 'Assets' },
   { key: 'rents', label: 'Rents' },
+  { key: 'tcr', label: 'TCR' },
 ]
 
 export default function UserAccessManagement({

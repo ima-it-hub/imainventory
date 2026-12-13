@@ -33,6 +33,7 @@ const {
   serializeOrderDetailSnapshots,
 } = require('./src/lib/logistics-order-details');
 const { initializeDatabase } = require('./src/services/init-db');
+const { getTcrReport } = require('./src/services/tcr');
 const {
   ADMIN_CREDENTIALS,
   sanitizeAllowedPages,
@@ -1494,6 +1495,48 @@ async function attachRentPayments(rents) {
     monthAmounts: amountsByRent.get(rent.id) || [],
   }));
 }
+
+app.put('/api/tcr/objectives', async (req, res) => {
+  try {
+    const year = Number(req.body?.year);
+    const month = Number(req.body?.month);
+    const amount = Number(req.body?.amount);
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Year must be between 2000 and 2100.' });
+    }
+    if (!Number.isInteger(month) || month < 1 || month > 12) {
+      return res.status(400).json({ error: 'Month must be from 1 to 12.' });
+    }
+    if (!Number.isFinite(amount) || amount < 0) {
+      return res.status(400).json({ error: 'Objective must be a number greater than or equal to zero.' });
+    }
+    const rows = await query(`
+      INSERT INTO tcr_sales_objectives (year, month, amount)
+      VALUES ($1, $2, $3)
+      ON CONFLICT (year, month)
+      DO UPDATE SET amount = EXCLUDED.amount
+      RETURNING year, month, amount;
+    `, [year, month, amount]);
+    res.json({ objective: { year: rows[0].year, month: rows[0].month, amount: Number(rows[0].amount) } });
+  } catch (error) {
+    console.error('TCR objective update failed:', error);
+    res.status(500).json({ error: 'Unable to save the sales objective', details: error.message });
+  }
+});
+
+app.get('/api/tcr', async (req, res) => {
+  try {
+    const year = Number(req.query.year || new Date().getFullYear());
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Year must be between 2000 and 2100.' });
+    }
+    const report = await getTcrReport(year);
+    res.json(report);
+  } catch (error) {
+    console.error('TCR report failed:', error);
+    res.status(500).json({ error: 'Unable to build the TCR report', details: error.message });
+  }
+});
 
 app.get('/api/rents', async (_req, res) => {
   try {

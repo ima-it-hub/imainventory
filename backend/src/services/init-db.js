@@ -378,8 +378,18 @@ async function initializeDatabase() {
       AND COALESCE(physical_quantity, 0) <> 0;
   `);
   await query(driversTable);
+  const tcrSalesObjectivesTable = `
+    CREATE TABLE IF NOT EXISTS tcr_sales_objectives (
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+      amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+      PRIMARY KEY (year, month)
+    );
+  `;
+
   await query(rentsTable);
   await query(rentMonthAmountsTable);
+  await query(tcrSalesObjectivesTable);
   await query(rentPaymentsTable);
   await query(`
     ALTER TABLE rent_payments

@@ -14,6 +14,10 @@ module.exports = {
     apiKey: process.env.CLOUDINARY_API_KEY || '982532856713325',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
   },
+  rh: {
+    payrollSummaryUrl: process.env.RH_PAYROLL_SUMMARY_URL || 'https://ima-rh.vercel.app/api/external/payroll-summary',
+    apiToken: process.env.RH_API_TOKEN || '',
+  },
   database: {
     odbc: {
       dsn: process.env.ODBC_DSN || 'basse silwan',

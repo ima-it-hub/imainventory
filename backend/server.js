@@ -10,6 +10,7 @@ const {
   getMismatchedItemsForWarehouse,
   getWarehouseInventorySummary,
   getItemById,
+  getItemBySkuAndWarehouse,
   getSystemQuantityForItem,
   syncOdbcToSupabase,
   attachWarehouseSkuRows,
@@ -3427,14 +3428,27 @@ app.post('/api/inventory/reconcile', async (req, res) => {
       return res.status(400).json({ error: 'Showroom and depot quantities must be whole numbers greater than or equal to zero.' });
     }
 
-    const system_qty = await getSystemQuantityForItem(item_id);
     const itemRows = await getItemById(item_id);
     if (!itemRows.length) {
       return res.status(404).json({ error: 'Item not found.' });
     }
-    const warehouseName = String(itemRows[0].warehouse_name || '').trim();
+    let item = itemRows[0];
+    const requestedWarehouse = String(req.body?.warehouse_name || '').trim();
+    if (
+      requestedWarehouse
+      && requestedWarehouse.toLowerCase() !== String(item.warehouse_name || '').trim().toLowerCase()
+    ) {
+      const scannedItem = await getItemBySkuAndWarehouse(item.sku, requestedWarehouse);
+      if (!scannedItem) {
+        return res.status(404).json({ error: 'Item was not found in the scanned warehouse.' });
+      }
+      item = scannedItem;
+    }
+    const savedItemId = Number(item.id);
+    const warehouseName = String(item.warehouse_name || '').trim();
+    const system_qty = Number(item.system_qty ?? 0);
     const result = computeReconciliation({
-      item_id,
+      item_id: savedItemId,
       physical_qty: physicalQuantity,
       system_qty,
       employee_id: employee_id || 'unknown',
@@ -3447,7 +3461,7 @@ app.post('/api/inventory/reconcile', async (req, res) => {
     `;
 
     await query(auditInsert, [
-      Number(item_id),
+      savedItemId,
       result.employee_id,
       result.notes,
       result.expected,
@@ -3463,7 +3477,7 @@ app.post('/api/inventory/reconcile', async (req, res) => {
         (item_id, employee_id, notes, physical_quantity, showroom_quantity, depot_quantity, expected_quantity, difference_quantity, status, warehouse_name, created_at)
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW());`,
       [
-        Number(item_id),
+        savedItemId,
         result.employee_id,
         result.notes,
         result.counted,

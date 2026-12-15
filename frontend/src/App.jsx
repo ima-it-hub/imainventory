@@ -31,7 +31,7 @@ import {
 } from 'lucide-react'
 import { Html5QrcodeScanner } from 'html5-qrcode'
 import { readSheet } from 'read-excel-file/browser'
-import { warehouseSkuFor } from './lib/warehouseSku'
+import { warehouseCode, warehouseSkuFor } from './lib/warehouseSku'
 import LogisticsOrders from './components/LogisticsOrders'
 import OrderStatusDashboard from './components/OrderStatusDashboard'
 import DriversManagement from './components/DriversManagement'
@@ -45,6 +45,7 @@ import InventoryItemDetailsDialog from './components/InventoryItemDetailsDialog'
 import OrderDetailsDialog, { formatColisage } from './components/OrderDetailsDialog'
 import DemandTransfer from './components/DemandTransfer'
 import VenteRatee from './components/VenteRatee'
+import QuantityCalculator, { CalculatorButton } from './components/QuantityCalculator'
 import LogisticsStatistics from './components/LogisticsStatistics'
 import { useToast } from './components/ToastProvider'
 import './App.css'
@@ -258,7 +259,32 @@ function buildItemQrPayload(item) {
   })
 }
 
-async function lookupInventoryFromQr(cleaned, selectedWarehouse) {
+function sameWarehouseName(left, right) {
+  return String(left || '').trim().toLowerCase() === String(right || '').trim().toLowerCase()
+}
+
+function splitWarehouseSku(value, warehouses) {
+  const text = String(value || '').trim()
+  const dash = text.lastIndexOf('-')
+  if (dash <= 0) return null
+  const suffix = text.slice(dash + 1).trim().toUpperCase()
+  const sku = text.slice(0, dash).trim()
+  if (!sku || !suffix || suffix.length > 4) return null
+  const warehouse = (warehouses || []).find((name) => warehouseCode(name).toUpperCase() === suffix)
+  if (!warehouse) return null
+  return { sku, warehouse }
+}
+
+function pickScannedItem(items, sku, warehouse) {
+  const wantedSku = String(sku || '').trim().toLowerCase()
+  return (items || []).find((item) => {
+    const skuMatches = !wantedSku || String(item.sku || '').trim().toLowerCase() === wantedSku
+    const warehouseMatches = !warehouse || sameWarehouseName(item.warehouse_name, warehouse)
+    return skuMatches && warehouseMatches
+  }) || null
+}
+
+async function lookupInventoryFromQr(cleaned, selectedWarehouse, warehouses = []) {
   let parsed = null
   try {
     parsed = JSON.parse(cleaned)
@@ -270,27 +296,34 @@ async function lookupInventoryFromQr(cleaned, selectedWarehouse) {
     return { order: parsed }
   }
 
-  const warehouseFromQr = String(parsed?.warehouse || '').trim()
+  const suffixMatch = splitWarehouseSku(parsed?.warehouseSku || (!parsed ? cleaned : ''), warehouses)
+  const warehouseFromQr = String(parsed?.warehouse || suffixMatch?.warehouse || '').trim()
+  const skuFromQr = String(parsed?.sku || suffixMatch?.sku || '').trim()
 
+  let itemFromId = null
   const itemId = Number(parsed?.id || parsed?.itemId)
   if (Number.isInteger(itemId) && itemId > 0) {
     const response = await fetch(`${API_URL}/api/items/${itemId}`)
     if (response.ok) {
       const item = await response.json()
-      if (item?.id) return { item }
+      if (item?.id) itemFromId = item
     }
   }
 
-  const lookupValue = parsed?.warehouseSku || parsed?.sku || parsed?.value || cleaned
+  if (itemFromId && (!warehouseFromQr || sameWarehouseName(itemFromId.warehouse_name, warehouseFromQr))) {
+    return { item: itemFromId }
+  }
+
+  const lookupValue = skuFromQr || parsed?.warehouseSku || parsed?.sku || parsed?.value || cleaned
   const params = new URLSearchParams({ q: String(lookupValue) })
   if (warehouseFromQr) {
     params.set('warehouse', warehouseFromQr)
-  } else if (!parsed?.warehouseSku && String(selectedWarehouse || '').trim()) {
+  } else if (!parsed?.warehouseSku && !suffixMatch && String(selectedWarehouse || '').trim()) {
     params.set('warehouse', String(selectedWarehouse).trim())
   }
   const response = await fetch(`${API_URL}/api/items/search?${params.toString()}`)
   const data = await response.json()
-  const item = (data.items || [])[0]
+  const item = pickScannedItem(data.items, skuFromQr || itemFromId?.sku, warehouseFromQr) || itemFromId
   return item ? { item } : {}
 }
 
@@ -345,6 +378,7 @@ function App() {
   const [auditHistoryError, setAuditHistoryError] = useState('')
   const [auditHistoryRevision, setAuditHistoryRevision] = useState(0)
   const [qrScanShowroomQty, setQrScanShowroomQty] = useState('')
+  const [qrScanCalculator, setQrScanCalculator] = useState(null)
   const [qrScanPopupOpen, setQrScanPopupOpen] = useState(false)
   const [qrScanDepotQty, setQrScanDepotQty] = useState('')
   const [qrScanCheckMatches, setQrScanCheckMatches] = useState(null)
@@ -523,10 +557,12 @@ function App() {
   const loadingMoreItemsRef = useRef(false)
   const inventorySearchRequestRef = useRef(0)
   const selectedWarehouseRef = useRef(selectedWarehouse)
+  const warehousesRef = useRef(warehouses)
   const currentUserRef = useRef(currentUser)
   const qrCameraErrorShownRef = useRef(false)
   const qrScanPopupOpenRef = useRef(false)
   selectedWarehouseRef.current = selectedWarehouse
+  warehousesRef.current = warehouses
   currentUserRef.current = currentUser
   qrScanPopupOpenRef.current = qrScanPopupOpen
   itemsRef.current = items
@@ -539,6 +575,7 @@ function App() {
     setQrScanShowroomQty('')
     setQrScanDepotQty('')
     setQrScanCheckMatches(null)
+    setQrScanCalculator(null)
   }
 
   function applyQrScannedItem(item) {
@@ -1533,7 +1570,7 @@ function App() {
         }
 
         try {
-          const resolved = await lookupInventoryFromQr(cleaned, selectedWarehouseRef.current)
+          const resolved = await lookupInventoryFromQr(cleaned, selectedWarehouseRef.current, warehousesRef.current)
           if (resolved?.order) {
             const parsed = resolved.order
             setPendingOrderDetails({
@@ -2688,6 +2725,7 @@ function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           item_id: item.id,
+          warehouse_name: item.warehouse_name || '',
           showroom_qty: showroomQuantity,
           depot_qty: depotQuantity,
           employee_id: authenticatedEmployeeId,
@@ -2890,7 +2928,7 @@ function App() {
     <div className="app-shell h-screen overflow-hidden bg-white p-0 md:p-0 lg:p-0">
       <div className="w-full h-full">
         <div className="dashboard-layout relative flex min-h-screen flex-col gap-0 lg:flex-row">
-          <aside className={`sidebar-panel fixed inset-y-0 left-0 z-40 flex h-screen max-h-screen w-[210px] flex-col overflow-hidden p-0 text-slate-100 shadow-none transition-transform duration-200 lg:fixed lg:top-0 lg:h-screen lg:w-[210px] lg:flex-shrink-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
+          <aside className={`sidebar-panel fixed left-0 top-0 z-40 flex h-[100dvh] max-h-[100dvh] w-[210px] flex-col overflow-hidden p-0 text-slate-100 shadow-none transition-transform duration-200 lg:fixed lg:top-0 lg:w-[210px] lg:flex-shrink-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
             <div className="brand-header flex w-full flex-shrink-0 items-center justify-center px-3 py-4">
               <div className="brand-logo flex h-28 w-full max-w-[190px] items-center justify-center overflow-hidden rounded-md bg-white/5 ring-0">
                 <img src="/ima.png" alt="Company logo" className="h-full w-full object-contain" />
@@ -2923,7 +2961,7 @@ function App() {
               })}
             </nav>
 
-            <div className="flex-shrink-0 border-t border-slate-700/80 p-2">
+            <div className="flex-shrink-0 border-t border-slate-700/80 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
               <button
                 type="button"
                 onClick={async () => {
@@ -3136,7 +3174,7 @@ function App() {
                       role="dialog"
                       aria-modal="true"
                       aria-labelledby="qr-scanned-item-title"
-                      className="w-full max-w-md border border-slate-200 bg-white shadow-2xl"
+                      className="max-h-[calc(100dvh-2rem)] w-full max-w-md overflow-y-auto border border-slate-200 bg-white shadow-2xl"
                       onClick={(event) => event.stopPropagation()}
                     >
                       <header className="flex items-start justify-between border-b border-slate-200 px-5 py-4">
@@ -3156,36 +3194,55 @@ function App() {
                         </button>
                       </header>
                       <div className="space-y-3 p-5">
-                        <label className="block text-sm font-medium text-slate-700">
+                        <div className="text-sm font-medium text-slate-700">
                           Showroom quantity
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={qrScanShowroomQty}
-                            placeholder="Optional"
-                            onChange={(e) => {
-                              setQrScanShowroomQty(e.target.value)
-                              setQrScanCheckMatches(null)
-                            }}
-                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
-                          />
-                        </label>
-                        <label className="block text-sm font-medium text-slate-700">
+                          <div className="mt-1 flex items-center gap-2">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={qrScanShowroomQty}
+                              placeholder="Optional"
+                              onChange={(e) => {
+                                setQrScanShowroomQty(e.target.value)
+                                setQrScanCheckMatches(null)
+                              }}
+                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
+                            />
+                            <CalculatorButton label="showroom quantity" onClick={() => setQrScanCalculator('showroom')} />
+                          </div>
+                        </div>
+                        <div className="text-sm font-medium text-slate-700">
                           Depot quantity
-                          <input
-                            type="number"
-                            min="0"
-                            step="1"
-                            value={qrScanDepotQty}
-                            placeholder="Optional"
-                            onChange={(e) => {
-                              setQrScanDepotQty(e.target.value)
+                          <div className="mt-1 flex items-center gap-2">
+                            <input
+                              type="number"
+                              min="0"
+                              step="1"
+                              value={qrScanDepotQty}
+                              placeholder="Optional"
+                              onChange={(e) => {
+                                setQrScanDepotQty(e.target.value)
+                                setQrScanCheckMatches(null)
+                              }}
+                              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
+                            />
+                            <CalculatorButton label="depot quantity" onClick={() => setQrScanCalculator('depot')} />
+                          </div>
+                        </div>
+                        {qrScanCalculator ? (
+                          <QuantityCalculator
+                            key={qrScanCalculator}
+                            label={qrScanCalculator === 'showroom' ? 'Showroom quantity' : 'Depot quantity'}
+                            onClose={() => setQrScanCalculator(null)}
+                            onApply={(quantity) => {
+                              if (qrScanCalculator === 'showroom') setQrScanShowroomQty(String(quantity))
+                              else setQrScanDepotQty(String(quantity))
                               setQrScanCheckMatches(null)
+                              setQrScanCalculator(null)
                             }}
-                            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-sky-500"
                           />
-                        </label>
+                        ) : null}
                         <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 text-sm text-slate-700">
                           <span className="font-medium text-slate-500">Total physical</span>
                           <span className="ml-2 text-lg font-black text-slate-900">

@@ -255,7 +255,7 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
 
   if (warehouseName && String(warehouseName).trim()) {
     const trimmedWarehouse = String(warehouseName).trim();
-    warehouseClause = 'AND TRIM(warehouse_name) = $2';
+    warehouseClause = 'AND LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($2))';
     params.push(trimmedWarehouse);
   }
 
@@ -333,6 +333,24 @@ async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true
   `;
 
   return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
+}
+
+async function getItemBySkuAndWarehouse(sku, warehouseName) {
+  const code = String(sku || '').trim();
+  const warehouse = String(warehouseName || '').trim();
+  if (!code || !warehouse) return null;
+
+  const sql = `
+    SELECT
+      ${INVENTORY_ITEM_SELECT}
+    FROM inventory_items i
+    WHERE LOWER(TRIM(i.sku)) = LOWER(TRIM($1))
+      AND LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($2))
+    LIMIT 1;
+  `;
+
+  const rows = attachWarehouseSkuRows(await query(sql, [code, warehouse]));
+  return rows[0] || null;
 }
 
 async function getItemById(itemId) {
@@ -413,6 +431,7 @@ module.exports = {
   getMismatchedItemsForWarehouse,
   getWarehouseInventorySummary,
   getItemById,
+  getItemBySkuAndWarehouse,
   getSystemQuantityForItem,
   attachWarehouseSku,
   attachWarehouseSkuRows,

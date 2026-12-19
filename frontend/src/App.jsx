@@ -17,6 +17,7 @@ import {
   FileUp,
   Flashlight,
   KeyRound,
+  ListFilter,
   Menu,
   PackageSearch,
   Printer,
@@ -468,6 +469,9 @@ function App() {
     )
   })?.employee_id || ''
   const [itemFilter, setItemFilter] = useState('all')
+  const [countFilterOpen, setCountFilterOpen] = useState(false)
+  const [countStatus, setCountStatus] = useState('')
+  const [countedTimesInput, setCountedTimesInput] = useState('')
   const [inventorySummary, setInventorySummary] = useState({
     totalItems: 0,
     mismatchedItems: 0,
@@ -1706,6 +1710,8 @@ function App() {
       if (term) params.set('q', term)
       if (warehouseForQuery) params.set('warehouse', warehouseForQuery)
       if (itemFilter === 'mismatched') params.set('mismatchOnly', 'true')
+      if (countedTimesInput.trim() !== '') params.set('countedTimes', countedTimesInput.trim())
+      else if (countStatus) params.set('countStatus', countStatus)
       params.set('limit', String(limit))
       params.set('offset', String(offset))
 
@@ -1834,6 +1840,8 @@ function App() {
           warehouse,
           mismatchOnly: mismatchOnly ? 'true' : 'false',
         })
+        if (countedTimesInput.trim() !== '') params.set('countedTimes', countedTimesInput.trim())
+        else if (countStatus) params.set('countStatus', countStatus)
         const response = await fetch(`${API_URL}/api/items/mismatched?${params.toString()}`)
         const data = await response.json()
         if (!response.ok) throw new Error(data.error || `Unable to export ${exportLabel} items`)
@@ -1957,6 +1965,8 @@ function App() {
       if (!labelItems.length) {
         const params = new URLSearchParams({ warehouse })
         if (mismatchOnly) params.set('mismatchOnly', 'true')
+        if (countedTimesInput.trim() !== '') params.set('countedTimes', countedTimesInput.trim())
+        else if (countStatus) params.set('countStatus', countStatus)
         const response = await fetch(`${API_URL}/api/items/labels?${params.toString()}`)
         const data = await response.json()
         if (!response.ok) throw new Error(data.error || 'Unable to load warehouse items for printing')
@@ -2129,7 +2139,7 @@ function App() {
     if (!selectedWarehouse) return
     searchItems('')
     loadWarehouseInventorySummary(selectedWarehouse)
-  }, [selectedWarehouse, itemFilter])
+  }, [selectedWarehouse, itemFilter, countStatus, countedTimesInput])
 
   async function loadUsers() {
     try {
@@ -3774,6 +3784,70 @@ function App() {
                         >
                           <AlertTriangle className="h-5 w-5" />
                         </button>
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() => setCountFilterOpen((current) => !current)}
+                            title="Filter counted items"
+                            aria-label="Filter counted items"
+                            aria-expanded={countFilterOpen}
+                            aria-pressed={Boolean(countStatus || countedTimesInput.trim())}
+                            className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border transition ${
+                              countStatus || countedTimesInput.trim()
+                                ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-500'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <ListFilter className="h-5 w-5" />
+                          </button>
+                          {countFilterOpen ? (
+                            <div className="absolute right-0 z-20 mt-2 w-56 rounded-xl border border-slate-200 bg-white p-3 shadow-lg">
+                              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-500">Counted filter</p>
+                              <div className="mt-2 grid gap-1">
+                                {[
+                                  { value: '', label: 'All items' },
+                                  { value: 'counted', label: 'Counted' },
+                                  { value: 'uncounted', label: 'Not counted' },
+                                ].map((option) => (
+                                  <button
+                                    key={option.label}
+                                    type="button"
+                                    onClick={() => {
+                                      setCountStatus(option.value)
+                                      setCountedTimesInput('')
+                                    }}
+                                    className={`rounded-lg px-2 py-1.5 text-left text-sm ${
+                                      !countedTimesInput.trim() && countStatus === option.value
+                                        ? 'bg-emerald-50 font-semibold text-emerald-700'
+                                        : 'text-slate-700 hover:bg-slate-50'
+                                    }`}
+                                  >
+                                    {option.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <label className="mt-3 block text-sm font-medium text-slate-700">
+                                Counted times
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1"
+                                  inputMode="numeric"
+                                  value={countedTimesInput}
+                                  onChange={(event) => {
+                                    const nextValue = event.target.value
+                                    if (nextValue === '' || /^\d+$/.test(nextValue)) {
+                                      setCountedTimesInput(nextValue)
+                                      if (nextValue !== '') setCountStatus('')
+                                    }
+                                  }}
+                                  placeholder="Example: 1"
+                                  className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm text-slate-900 outline-none focus:border-emerald-500"
+                                />
+                              </label>
+                            </div>
+                          ) : null}
+                        </div>
                         <button
                           type="button"
                           onClick={handlePrintWarehouseQrLabels}

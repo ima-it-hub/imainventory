@@ -239,7 +239,28 @@ function resolveSearchOffset(offset) {
   return Math.trunc(parsed);
 }
 
-async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false, limit = 30, offset = 0) {
+function countedTimesSql() {
+  return `COALESCE((
+        SELECT COUNT(*)
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
+      ), 0)`;
+}
+
+function countFilterClause(countFilter, params) {
+  const times = Number(countFilter?.times);
+  if (countFilter && countFilter.times !== '' && countFilter.times != null && Number.isInteger(times) && times >= 0) {
+    params.push(times);
+    return `AND ${countedTimesSql()} = $${params.length}`;
+  }
+
+  const status = String(countFilter?.status || '').trim();
+  if (status === 'counted') return `AND ${countedTimesSql()} > 0`;
+  if (status === 'uncounted') return `AND ${countedTimesSql()} = 0`;
+  return '';
+}
+
+async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false, limit = 30, offset = 0, countFilter = null) {
   const q = `%${String(queryText).trim()}%`;
   const params = [q];
   let warehouseClause = '';
@@ -259,6 +280,7 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     params.push(trimmedWarehouse);
   }
 
+  const countClause = countFilterClause(countFilter, params);
   const safeLimit = resolveSearchLimit(limit);
   const safeOffset = resolveSearchOffset(offset);
 
@@ -276,6 +298,7 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     )
     ${warehouseClause}
       ${mismatchClause}
+      ${countClause}
     ORDER BY i.name ASC
     LIMIT ${safeLimit}
     OFFSET ${safeOffset};
@@ -284,10 +307,11 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
   return attachWarehouseSkuRows(await query(sql, params));
 }
 
-async function getWarehouseLabelItems(warehouseName, mismatchOnly = false) {
+async function getWarehouseLabelItems(warehouseName, mismatchOnly = false, countFilter = null) {
   const trimmedWarehouse = String(warehouseName || '').trim();
   if (!trimmedWarehouse) return [];
 
+  const params = [trimmedWarehouse];
   const mismatchClause = mismatchOnly
     ? `AND i.current_quantity <> COALESCE((
         SELECT pc.physical_quantity
@@ -303,16 +327,18 @@ async function getWarehouseLabelItems(warehouseName, mismatchOnly = false) {
     FROM inventory_items i
     WHERE TRIM(i.warehouse_name) = $1
       ${mismatchClause}
+      ${countFilterClause(countFilter, params)}
     ORDER BY i.name ASC, i.sku ASC;
   `;
 
-  return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
+  return attachWarehouseSkuRows(await query(sql, params));
 }
 
-async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true) {
+async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true, countFilter = null) {
   const trimmedWarehouse = String(warehouseName || '').trim();
   if (!trimmedWarehouse) return [];
 
+  const params = [trimmedWarehouse];
   const mismatchClause = mismatchOnly
     ? `AND i.current_quantity <> COALESCE((
         SELECT pc.physical_quantity
@@ -329,10 +355,11 @@ async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true
     FROM inventory_items i
     WHERE TRIM(i.warehouse_name) = $1
       ${mismatchClause}
+      ${countFilterClause(countFilter, params)}
     ORDER BY i.name ASC;
   `;
 
-  return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
+  return attachWarehouseSkuRows(await query(sql, params));
 }
 
 async function getItemBySkuAndWarehouse(sku, warehouseName) {

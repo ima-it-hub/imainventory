@@ -157,6 +157,18 @@ function requestedWorkingWarehouses(body = {}) {
   return sanitizeWorkingWarehouses(body.workingWarehouse);
 }
 
+function parseCountFilter(queryParams = {}) {
+  const rawTimes = String(queryParams.countedTimes ?? '').trim();
+  if (rawTimes !== '') {
+    const times = Number(rawTimes);
+    if (Number.isInteger(times) && times >= 0) return { times };
+  }
+
+  const status = String(queryParams.countStatus || '').trim();
+  if (status === 'counted' || status === 'uncounted') return { status };
+  return null;
+}
+
 function canUseTeamTasks(user) {
   return user?.role === 'admin' || (Array.isArray(user?.allowedPages) && user.allowedPages.includes('team-tasks'));
 }
@@ -186,6 +198,7 @@ app.get('/api/items', async (req, res) => {
     const q = String(req.query.q || '').trim();
     const warehouse = String(req.query.warehouse || '').trim();
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
+    const countFilter = parseCountFilter(req.query);
     const limit = Number(req.query.limit || 50);
     const offset = Number(req.query.offset || 0);
 
@@ -203,7 +216,7 @@ app.get('/api/items', async (req, res) => {
     }
 
     const pageSize = Number.isFinite(limit) && limit > 0 ? Math.min(Math.trunc(limit), 20000) : 50;
-    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, pageSize + 1, offset);
+    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, pageSize + 1, offset, countFilter);
     const hasMore = items.length > pageSize;
     const pageItems = hasMore ? items.slice(0, pageSize) : items;
     res.json({
@@ -226,6 +239,7 @@ app.get('/api/items/search', async (req, res) => {
     const q = String(req.query.q || '').trim();
     const warehouse = String(req.query.warehouse || '').trim();
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
+    const countFilter = parseCountFilter(req.query);
     const limit = Number(req.query.limit || 50);
     const offset = Number(req.query.offset || 0);
 
@@ -243,7 +257,7 @@ app.get('/api/items/search', async (req, res) => {
     }
 
     const pageSize = Number.isFinite(limit) && limit > 0 ? Math.min(Math.trunc(limit), 20000) : 50;
-    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, pageSize + 1, offset);
+    const items = await getItemBySearch(q || '', warehouse || null, mismatchOnly, pageSize + 1, offset, countFilter);
     const hasMore = items.length > pageSize;
     const pageItems = hasMore ? items.slice(0, pageSize) : items;
     res.json({
@@ -269,7 +283,7 @@ app.get('/api/items/labels', async (req, res) => {
     }
 
     const mismatchOnly = String(req.query.mismatchOnly || '') === 'true';
-    const items = await getWarehouseLabelItems(warehouse, mismatchOnly);
+    const items = await getWarehouseLabelItems(warehouse, mismatchOnly, parseCountFilter(req.query));
     res.json({ items, count: items.length, warehouse, mismatchOnly });
   } catch (error) {
     console.error('Warehouse label items fetch error:', error);
@@ -285,7 +299,7 @@ app.get('/api/items/mismatched', async (req, res) => {
     }
 
     const mismatchOnly = String(req.query.mismatchOnly || 'true') !== 'false';
-    const items = await getMismatchedItemsForWarehouse(warehouse, mismatchOnly);
+    const items = await getMismatchedItemsForWarehouse(warehouse, mismatchOnly, parseCountFilter(req.query));
     res.json({ items, count: items.length, warehouse, mismatchOnly });
   } catch (error) {
     console.error('Inventory export items fetch error:', error);

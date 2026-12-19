@@ -390,6 +390,25 @@ async function initializeDatabase() {
   await query(rentsTable);
   await query(rentMonthAmountsTable);
   await query(tcrSalesObjectivesTable);
+  await query(`
+    CREATE TABLE IF NOT EXISTS tcr_reports (
+      year INTEGER PRIMARY KEY,
+      payload JSONB NOT NULL,
+      synced_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS tcr_total_objectives (
+      year INTEGER NOT NULL,
+      line_key VARCHAR(40) NOT NULL,
+      percent NUMERIC(16,2),
+      PRIMARY KEY (year, line_key)
+    );
+  `);
+  await query(`
+    ALTER TABLE tcr_total_objectives
+    ALTER COLUMN percent TYPE NUMERIC(16,2);
+  `);
   await query(rentPaymentsTable);
   await query(`
     ALTER TABLE rent_payments

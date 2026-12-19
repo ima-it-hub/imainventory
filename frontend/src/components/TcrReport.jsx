@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useState } from 'react'
-import { BarChart3, Calendar } from 'lucide-react'
+import { BarChart3, Calendar, RefreshCw } from 'lucide-react'
 
 const money = new Intl.NumberFormat('fr-FR', {
   minimumFractionDigits: 2,
@@ -98,7 +98,7 @@ function PercentSlot({ part, whole, show }) {
   )
 }
 
-function AmountCells({ months, total, strong = false, bases = null, baseTotal = null, embedded = false, section = false }) {
+function AmountCells({ months, total, strong = false, bases = null, baseTotal = null, embedded = false, section = false, totalObjective = null }) {
   if (embedded) {
     const peak = Math.max(0, ...(months || []).map((value) => Math.abs(Number(value) || 0)))
     return (
@@ -115,6 +115,7 @@ function AmountCells({ months, total, strong = false, bases = null, baseTotal = 
           <AmountBar value={total} peak={peak} />
         </td>
         <PercentSlot part={total} whole={baseTotal} show={section} />
+        <TotalObjCell>{totalObjective}</TotalObjCell>
       </>
     )
   }
@@ -133,18 +134,27 @@ function AmountCells({ months, total, strong = false, bases = null, baseTotal = 
         {formatAmount(total)}
       </td>
       <PercentSlot part={total} whole={baseTotal} show={section} />
+      <TotalObjCell>{totalObjective}</TotalObjCell>
     </>
   )
 }
 
-function BandRow({ label, detail, months, total, className, stickyClass, indent = false, bases = null, baseTotal = null, embedded = false, section = false }) {
+function TotalObjCell({ children }) {
+  return (
+    <td className="min-w-[9rem] whitespace-nowrap border-l border-white/40 px-1 py-0.5 text-right text-[10px] font-semibold tabular-nums">
+      {children || ''}
+    </td>
+  )
+}
+
+function BandRow({ label, detail, months, total, className, stickyClass, indent = false, bases = null, baseTotal = null, embedded = false, section = false, totalObjective = null }) {
   return (
     <tr className={className}>
       <td className={`sticky left-0 z-20 min-w-56 border-b border-r border-white/70 border-r-black/10 px-3 py-1 text-xs shadow-[4px_0_8px_-4px_rgba(15,23,42,0.45)] ${indent ? 'pl-6 font-medium' : 'font-bold'} ${stickyClass}`}>
         <div className="truncate" title={label}>{label}</div>
         {detail ? <div className="truncate text-[10px] font-normal opacity-70">{detail}</div> : null}
       </td>
-      <AmountCells months={months} total={total} strong={!indent} bases={bases} baseTotal={baseTotal} embedded={embedded} section={section} />
+      <AmountCells months={months} total={total} strong={!indent} bases={bases} baseTotal={baseTotal} embedded={embedded} section={section} totalObjective={totalObjective} />
     </tr>
   )
 }
@@ -155,6 +165,8 @@ export default function TcrReport({ apiUrl }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [objectiveDrafts, setObjectiveDrafts] = useState({})
+  const [totalObjDrafts, setTotalObjDrafts] = useState({})
+  const [syncing, setSyncing] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -162,11 +174,12 @@ export default function TcrReport({ apiUrl }) {
       setLoading(true)
       setError('')
       setObjectiveDrafts({})
+      setTotalObjDrafts({})
       try {
         const response = await fetch(`${apiUrl}/api/tcr?year=${year}`, { signal: controller.signal })
         const data = await response.json()
         if (!response.ok) throw new Error(data.error || 'Unable to load TCR')
-        setReport(data)
+        setReport(data.synced === false ? null : data)
       } catch (err) {
         if (err.name !== 'AbortError') setError(err.message)
       } finally {
@@ -178,6 +191,129 @@ export default function TcrReport({ apiUrl }) {
   }, [apiUrl, year])
 
   const monthCount = report?.months?.length || 12
+
+  async function synchronize() {
+    setSyncing(true)
+    setError('')
+    try {
+      const response = await fetch(`${apiUrl}/api/tcr/sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to synchronize TCR')
+      setObjectiveDrafts({})
+      setTotalObjDrafts({})
+      setReport(data)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setSyncing(false)
+    }
+  }
+
+  async function saveTotalObjective(key) {
+    if (!Object.prototype.hasOwnProperty.call(totalObjDrafts, key)) return
+    const raw = String(totalObjDrafts[key] ?? '').trim().replace(/\s/g, '').replace(',', '.')
+    setTotalObjDrafts((current) => {
+      const next = { ...current }
+      delete next[key]
+      return next
+    })
+    const clearing = raw === ''
+    const percent = clearing ? null : Math.round(Number(raw) * 100) / 100
+    if (!clearing && (!Number.isFinite(percent) || percent < 0)) {
+      setError('The total objective must be zero or more.')
+      return
+    }
+    const saved = report?.totalObjectives?.[key]
+    if (clearing && (saved == null || saved === '')) return
+    if (!clearing && saved != null && Math.abs(percent - Number(saved)) < 0.001) return
+    try {
+      const response = await fetch(`${apiUrl}/api/tcr/total-objectives`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ year, key, percent }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to save the total objective')
+      setReport((current) => ({
+        ...current,
+        totalObjectives: { ...(current?.totalObjectives || {}), [key]: percent },
+      }))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  function totalObjectiveAmount(key) {
+    const typed = (name) => {
+      const value = report?.totalObjectives?.[name]
+      return value == null || value === '' ? null : Number(value)
+    }
+    const caObj = typed('sales')
+    const consumption = typed('consumption')
+    const otherVariable = typed('otherVariable')
+    const fixed = typed('fixed')
+    const variable = otherVariable == null || consumption == null ? null : Math.round((otherVariable + consumption) * 100) / 100
+    const margin = caObj == null || variable == null ? null : Math.round((caObj - variable) * 100) / 100
+    const result = margin == null || fixed == null ? null : Math.round((margin - fixed) * 100) / 100
+    const grossProfit = caObj == null || consumption == null ? null : Math.round((caObj - consumption) * 100) / 100
+    const breakEven = caObj == null || margin == null || fixed == null || margin <= 0.005 ? null : Math.round(((fixed * caObj) / margin) * 100) / 100
+    const totalCharges = otherVariable == null || fixed == null ? null : Math.round((otherVariable + fixed) * 100) / 100
+    const amounts = {
+      sales: caObj,
+      consumption,
+      otherVariable,
+      totalVariable: variable,
+      variableMargin: margin,
+      fixed,
+      result,
+      breakEven,
+      grossProfit,
+      totalCharges,
+    }
+    return Object.prototype.hasOwnProperty.call(amounts, key) ? amounts[key] : null
+  }
+
+  function totalObjectiveContent(key) {
+    if (key === 'sales' || key === 'consumption' || key === 'otherVariable' || key === 'fixed') {
+      const labels = {
+        sales: "Objectif total du chiffre d'affaires",
+        consumption: 'Objectif total des consommations',
+        otherVariable: 'Objectif total des autres charges variables',
+        fixed: 'Objectif total des charges fixes',
+      }
+      return totalObjectiveInput(key, labels[key])
+    }
+    const amount = totalObjectiveAmount(key)
+    if (amount == null) return ''
+    return <span className={amount < -0.005 ? 'text-rose-700' : ''}>{formatAmount(amount)}</span>
+  }
+
+  function totalObjectiveInput(key, label) {
+    const saved = report?.totalObjectives?.[key]
+    const value = Object.prototype.hasOwnProperty.call(totalObjDrafts, key)
+      ? totalObjDrafts[key]
+      : (saved == null ? '' : Number(saved).toFixed(2))
+    return (
+      <input
+        type="text"
+        inputMode="decimal"
+        aria-label={label}
+        value={value}
+        onChange={(event) => setTotalObjDrafts((current) => ({ ...current, [key]: event.target.value }))}
+        onBlur={() => saveTotalObjective(key)}
+        onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur() }}
+        className="w-full min-w-[8rem] rounded border border-slate-300 bg-white px-1 py-0.5 text-right text-[11px] font-semibold tabular-nums text-slate-900 outline-none focus:border-sky-600"
+      />
+    )
+  }
+
+  const syncedLabel = report?.syncedAt
+    ? new Date(report.syncedAt).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })
+    : ''
 
   async function saveObjective(monthIndex) {
     if (!Object.prototype.hasOwnProperty.call(objectiveDrafts, monthIndex)) return
@@ -241,6 +377,18 @@ export default function TcrReport({ apiUrl }) {
 
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <YearSelect year={year} onChange={setYear} />
+        <div className="flex items-center gap-3">
+          {syncedLabel ? <span className="text-xs font-medium text-slate-500">Saved {syncedLabel}</span> : null}
+          <button
+            type="button"
+            onClick={synchronize}
+            disabled={syncing || loading}
+            className="inline-flex items-center gap-2 rounded-md bg-sky-700 px-3 py-2 text-sm font-semibold text-white hover:bg-sky-600 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <RefreshCw className={`h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />
+            {syncing ? 'Synchronizing...' : 'Synchronize'}
+          </button>
+        </div>
       </div>
 
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden border border-slate-200 bg-white p-4">
@@ -263,11 +411,12 @@ export default function TcrReport({ apiUrl }) {
                 ))}
                 <th className="sticky top-0 z-20 border-l border-slate-700 bg-slate-800 px-2 py-1.5 text-right font-semibold">Total</th>
                 <th className="sticky top-0 z-20 whitespace-nowrap border-l border-slate-700 bg-slate-800 px-1.5 py-1.5 text-right font-semibold">%</th>
+                <th className="sticky top-0 z-20 whitespace-nowrap border-l border-slate-700 bg-slate-800 px-1.5 py-1.5 text-right font-semibold">Total obj</th>
               </tr>
             </thead>
             <tbody>
-              {loading ? (
-                <tr><td colSpan={monthCount * 2 + 3} className="px-3 py-10 text-center text-slate-500">Loading TCR...</td></tr>
+              {loading || syncing ? (
+                <tr><td colSpan={monthCount * 2 + 4} className="px-3 py-10 text-center text-slate-500">{syncing ? 'Synchronizing TCR...' : 'Loading TCR...'}</td></tr>
               ) : report ? (
                 <>
                   <tr className="bg-amber-200 text-amber-950">
@@ -291,9 +440,10 @@ export default function TcrReport({ apiUrl }) {
                     ))}
                     <td className="border-l border-white/70 px-2 py-0.5 text-right text-xs font-bold tabular-nums">{formatAmount(report.objectives?.total)}</td>
                     <PercentSlot />
+                    <TotalObjCell />
                   </tr>
-                  <BandRow label="Chiffre d'affaires" months={report.sales.months} total={report.sales.total} className="bg-yellow-300 text-yellow-950" stickyClass="bg-yellow-300" bases={report.objectives?.months} baseTotal={report.objectives?.total} section />
-                  <BandRow label="Consommations" months={report.consumption?.months} total={report.consumption?.total} className="bg-yellow-100 text-yellow-950" stickyClass="bg-yellow-100" bases={report.sales.months} baseTotal={report.sales.total} section />
+                  <BandRow label="Chiffre d'affaires" months={report.sales.months} total={report.sales.total} className="bg-yellow-300 text-yellow-950" stickyClass="bg-yellow-300" bases={report.objectives?.months} baseTotal={report.objectives?.total} section totalObjective={totalObjectiveContent('sales')} />
+                  <BandRow label="Consommations" months={report.consumption?.months} total={report.consumption?.total} className="bg-yellow-100 text-yellow-950" stickyClass="bg-yellow-100" bases={report.sales.months} baseTotal={report.sales.total} section totalObjective={totalObjectiveContent('consumption')} />
                   {(report.lines || []).map((line) => {
                     const tone = LINE_TONES[line.key] || RESULT_TONE
                     return (
@@ -308,6 +458,7 @@ export default function TcrReport({ apiUrl }) {
                         baseTotal={report.sales.total}
                         embedded
                         section
+                        totalObjective={totalObjectiveContent(line.key)}
                       />
                     )
                   })}
@@ -344,7 +495,9 @@ export default function TcrReport({ apiUrl }) {
                     <BandRow key={row.id} label={row.label} detail={row.detail} months={row.months} total={row.total} className="bg-emerald-50 text-emerald-950" stickyClass="bg-emerald-50" indent bases={report.sales.months} baseTotal={report.sales.total} embedded />
                   ))}
                 </>
-              ) : null}
+              ) : (
+                <tr><td colSpan={monthCount * 2 + 4} className="px-3 py-10 text-center text-slate-500">No saved TCR for {year}. Use Synchronize to load it.</td></tr>
+              )}
             </tbody>
           </table>
         </div>

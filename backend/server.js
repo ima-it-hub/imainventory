@@ -34,7 +34,7 @@ const {
   serializeOrderDetailSnapshots,
 } = require('./src/lib/logistics-order-details');
 const { initializeDatabase } = require('./src/services/init-db');
-const { getTcrReport } = require('./src/services/tcr');
+const { getSavedTcrReport, syncTcrReport } = require('./src/services/tcr');
 const {
   ADMIN_CREDENTIALS,
   sanitizeAllowedPages,
@@ -1525,17 +1525,67 @@ app.put('/api/tcr/objectives', async (req, res) => {
   }
 });
 
+app.put('/api/tcr/total-objectives', async (req, res) => {
+  try {
+    const year = Number(req.body?.year);
+    const key = String(req.body?.key || '');
+    const rawPercent = req.body?.percent;
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Year must be between 2000 and 2100.' });
+    }
+    if (!['sales', 'consumption', 'otherVariable', 'fixed'].includes(key)) {
+      return res.status(400).json({ error: 'Total objective must be for sales, consumption, other variable charges, or fixed charges.' });
+    }
+    const clearing = rawPercent === null || rawPercent === '';
+    const percent = clearing ? null : Number(rawPercent);
+    if (!clearing && (!Number.isFinite(percent) || percent < 0)) {
+      return res.status(400).json({ error: 'Percentage must be zero or more.' });
+    }
+    if (clearing) {
+      await query('DELETE FROM tcr_total_objectives WHERE year = $1 AND line_key = $2', [year, key]);
+    } else {
+      await query(`
+        INSERT INTO tcr_total_objectives (year, line_key, percent)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (year, line_key)
+        DO UPDATE SET percent = EXCLUDED.percent
+      `, [year, key, percent]);
+    }
+    res.json({ year, key, percent });
+  } catch (error) {
+    console.error('TCR total objective update failed:', error);
+    res.status(500).json({ error: 'Unable to save the total objective', details: error.message });
+  }
+});
+
+app.post('/api/tcr/sync', async (req, res) => {
+  try {
+    const year = Number(req.body?.year || req.query.year || new Date().getFullYear());
+    if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+      return res.status(400).json({ error: 'Year must be between 2000 and 2100.' });
+    }
+    const report = await syncTcrReport(year);
+    res.json({ ...report, synced: true });
+  } catch (error) {
+    console.error('TCR sync failed:', error);
+    res.status(500).json({ error: 'Unable to synchronize the TCR report', details: error.message });
+  }
+});
+
 app.get('/api/tcr', async (req, res) => {
   try {
     const year = Number(req.query.year || new Date().getFullYear());
     if (!Number.isInteger(year) || year < 2000 || year > 2100) {
       return res.status(400).json({ error: 'Year must be between 2000 and 2100.' });
     }
-    const report = await getTcrReport(year);
-    res.json(report);
+    const report = await getSavedTcrReport(year);
+    if (!report) {
+      return res.json({ year, synced: false, syncedAt: null });
+    }
+    res.json({ ...report, synced: true });
   } catch (error) {
     console.error('TCR report failed:', error);
-    res.status(500).json({ error: 'Unable to build the TCR report', details: error.message });
+    res.status(500).json({ error: 'Unable to load the TCR report', details: error.message });
   }
 });
 

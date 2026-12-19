@@ -15,6 +15,7 @@ import {
   Download,
   Eye,
   FileUp,
+  Flashlight,
   KeyRound,
   Menu,
   PackageSearch,
@@ -413,6 +414,8 @@ function App() {
   const [importingSystemQuantities, setImportingSystemQuantities] = useState(false)
   const [printingWarehouseQrs, setPrintingWarehouseQrs] = useState(false)
   const [qrScanScannerReady, setQrScanScannerReady] = useState(false)
+  const [qrScanFlashOn, setQrScanFlashOn] = useState(false)
+  const qrScanScannerRef = useRef(null)
   const [syncingItems, setSyncingItems] = useState(false)
   const [syncingOrders, setSyncingOrders] = useState(false)
   const [syncingTransfers, setSyncingTransfers] = useState(false)
@@ -1551,6 +1554,7 @@ function App() {
   useEffect(() => {
     if (activeView !== 'qr-scan') {
       setQrScanScannerReady(false)
+      setQrScanFlashOn(false)
       return
     }
 
@@ -1559,6 +1563,7 @@ function App() {
       { fps: 10, qrbox: { width: 260, height: 260 }, rememberLastUsedCamera: true },
       false,
     )
+    qrScanScannerRef.current = scanner
 
     scanner.render(
       async (decodedText) => {
@@ -1615,11 +1620,37 @@ function App() {
     qrCameraErrorShownRef.current = false
 
     return () => {
+      qrScanScannerRef.current = null
       scanner.clear().catch(() => {})
       setQrScanScannerReady(false)
+      setQrScanFlashOn(false)
       qrCameraErrorShownRef.current = false
     }
   }, [activeView])
+
+  async function toggleQrScanFlash() {
+    const scanner = qrScanScannerRef.current
+    if (!scanner) {
+      setError('Start the camera before turning on the flashlight.')
+      return
+    }
+
+    try {
+      const capabilities = scanner.getRunningTrackCapabilities()
+      if (!capabilities?.torch) {
+        setError('This camera has no flashlight. Start the back camera and try again.')
+        return
+      }
+
+      const next = !qrScanFlashOn
+      await scanner.applyVideoConstraints({ advanced: [{ torch: next }] })
+      setQrScanFlashOn(next)
+      setError('')
+    } catch {
+      setQrScanFlashOn(false)
+      setError('Start the camera, then turn on the flashlight.')
+    }
+  }
 
   async function searchItems(value = query, { silent = false, append = false } = {}) {
     const term = (value ?? query).trim()
@@ -3160,6 +3191,20 @@ function App() {
                   <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3">
                     <div id="qr-scan-target" className="min-h-[360px] w-full" />
                   </div>
+                  <button
+                    type="button"
+                    onClick={toggleQrScanFlash}
+                    disabled={!qrScanScannerReady}
+                    aria-pressed={qrScanFlashOn}
+                    className={`inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${
+                      qrScanFlashOn
+                        ? 'bg-amber-500 text-white hover:bg-amber-400'
+                        : 'border border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Flashlight className="h-4 w-4" />
+                    {qrScanFlashOn ? 'Flashlight on' : 'Flashlight'}
+                  </button>
                   <p className="text-sm text-slate-500">Scan an item QR from any warehouse to enter its showroom and depot quantities.</p>
                 </section>
                 {qrScanPopupOpen && selectedItem ? (

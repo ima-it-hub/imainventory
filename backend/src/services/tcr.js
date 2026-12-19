@@ -5,7 +5,22 @@ const { queryOdbc } = require('./odbc')
 const MONTH_LABELS = ['janv.', 'févr.', 'mars', 'avr.', 'mai', 'juin', 'juil.', 'août', 'sept.', 'oct.', 'nov.', 'déc.']
 const IGNORED_CATEGORY_PARENT = 46
 const LOCATION_CATEGORY_ID = 23
-const IGNORED_CATEGORY_IDS = new Set([7, 13, 75, 76])
+const INVESTMENT_CATEGORY_ID = 16
+const INVESTMENT_SHARE = 0.15
+const IGNORED_CATEGORY_IDS = new Set([7, 13, 44, 72, 74, 75, 76, 80, 81, 82, 182])
+const IGNORED_CATEGORY_NAMES = new Set([
+  'compte ideal market',
+  'decalage caisse',
+  'alimentation caisse et remboursement',
+  'avance associe',
+  'amanat',
+  'amanat sadakat',
+  'amenagement a rembourser',
+  'instance',
+  'instance etranger',
+  'instance fm',
+  'sadakat showroom',
+])
 
 function emptyMonths() {
   return Array.from({ length: 12 }, () => 0)
@@ -145,7 +160,7 @@ async function loadTransactionGroups(year) {
       if (current.id === LOCATION_CATEGORY_ID || current.parent === LOCATION_CATEGORY_ID) return true
       if (IGNORED_CATEGORY_IDS.has(current.id)) return true
       const name = normalizeLabel(current.label)
-      if (name === 'compte ideal market' || name === 'decalage caisse' || name === 'alimentation caisse et remboursement' || name === 'avance associe') return true
+      if (IGNORED_CATEGORY_NAMES.has(name)) return true
       seen.add(current.id)
       current = current.parent == null ? null : byId.get(current.parent)
     }
@@ -160,6 +175,12 @@ async function loadTransactionGroups(year) {
       current = byId.get(current.parent)
     }
     return current
+  }
+
+  function isInvestment(category) {
+    const root = rootOf(category)
+    if (root?.id === INVESTMENT_CATEGORY_ID) return true
+    return normalizeLabel(root?.label).includes('investis')
   }
 
   const sums = await queryOdbc(`
@@ -184,7 +205,8 @@ async function loadTransactionGroups(year) {
     const category = byId.get(id)
     if (!category || isIgnored(category)) continue
     if (!rowMonths.has(id)) rowMonths.set(id, emptyMonths())
-    addMonthAmount(rowMonths.get(id), row.month, row.amount)
+    const share = isInvestment(category) ? INVESTMENT_SHARE : 1
+    addMonthAmount(rowMonths.get(id), row.month, Number(row.amount || 0) * share)
   }
 
   const groups = new Map()
@@ -346,4 +368,52 @@ async function getTcrReport(year) {
   }
 }
 
-module.exports = { getTcrReport }
+async function loadTotalObjectives(year) {
+  const rows = await query(`
+    SELECT line_key AS "key", percent
+    FROM tcr_total_objectives
+    WHERE year = $1
+  `, [year])
+  const objectives = { sales: null, consumption: null, otherVariable: null, fixed: null }
+  for (const row of rows) {
+    if (row.key === 'sales' || row.key === 'consumption' || row.key === 'otherVariable' || row.key === 'fixed') {
+      objectives[row.key] = row.percent == null ? null : Number(row.percent)
+    }
+  }
+  return objectives
+}
+
+async function getSavedTcrReport(year) {
+  const rows = await query(`
+    SELECT payload, synced_at AS "syncedAt"
+    FROM tcr_reports
+    WHERE year = $1
+  `, [year])
+  if (!rows.length) return null
+  const payload = rows[0].payload || {}
+  const [objectives, totalObjectives] = await Promise.all([
+    loadObjectives(year),
+    loadTotalObjectives(year),
+  ])
+  return {
+    ...payload,
+    objectives: { label: 'CA Obj', months: objectives, total: totalOf(objectives) },
+    totalObjectives,
+    syncedAt: rows[0].syncedAt,
+  }
+}
+
+async function syncTcrReport(year) {
+  const report = await getTcrReport(year)
+  const rows = await query(`
+    INSERT INTO tcr_reports (year, payload, synced_at)
+    VALUES ($1, $2::jsonb, NOW())
+    ON CONFLICT (year)
+    DO UPDATE SET payload = EXCLUDED.payload, synced_at = NOW()
+    RETURNING synced_at AS "syncedAt"
+  `, [year, JSON.stringify(report)])
+  const totalObjectives = await loadTotalObjectives(year)
+  return { ...report, totalObjectives, syncedAt: rows[0].syncedAt }
+}
+
+module.exports = { getTcrReport, getSavedTcrReport, syncTcrReport }

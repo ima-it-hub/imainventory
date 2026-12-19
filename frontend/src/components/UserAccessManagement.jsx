@@ -32,7 +32,7 @@ export default function UserAccessManagement({
     fullName: '',
     role: 'user',
     allowedPages: ['inventory'],
-    workingWarehouse: '',
+    workingWarehouses: [],
   })
   const [editingId, setEditingId] = useState(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
@@ -46,10 +46,30 @@ export default function UserAccessManagement({
       fullName: '',
       role: 'user',
       allowedPages: ['inventory'],
-      workingWarehouse: '',
+      workingWarehouses: [],
     })
     setEditingId(null)
     setIsModalOpen(false)
+  }
+
+  function assignedWarehouses(user) {
+    const list = Array.isArray(user?.workingWarehouses) ? user.workingWarehouses : []
+    const cleaned = list.map((warehouse) => String(warehouse || '').trim()).filter(Boolean)
+    if (cleaned.length) return cleaned
+    const single = String(user?.workingWarehouse || '').trim()
+    return single ? [single] : []
+  }
+
+  function handleWarehouseToggle(warehouse) {
+    setForm((current) => {
+      const exists = current.workingWarehouses.includes(warehouse)
+      return {
+        ...current,
+        workingWarehouses: exists
+          ? current.workingWarehouses.filter((item) => item !== warehouse)
+          : [...current.workingWarehouses, warehouse],
+      }
+    })
   }
 
   function handlePageToggle(page) {
@@ -72,7 +92,7 @@ export default function UserAccessManagement({
       fullName: user.fullName || '',
       role: user.role || 'user',
       allowedPages: user.allowedPages || [],
-      workingWarehouse: user.workingWarehouse || '',
+      workingWarehouses: assignedWarehouses(user),
     })
     setIsModalOpen(true)
   }
@@ -94,7 +114,8 @@ export default function UserAccessManagement({
       fullName: form.fullName.trim(),
       allowedPages: form.allowedPages,
       password: form.password.trim(),
-      workingWarehouse: String(form.workingWarehouse || '').trim(),
+      workingWarehouses: form.workingWarehouses,
+      workingWarehouse: form.workingWarehouses[0] || '',
     }
 
     if (editingId) {
@@ -139,7 +160,7 @@ export default function UserAccessManagement({
 
       {isModalOpen ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white shadow-2xl">
+          <div className="max-h-[90dvh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
               <div>
                 <p className="text-xs font-semibold uppercase tracking-[0.2em] text-violet-600">Security</p>
@@ -201,19 +222,24 @@ export default function UserAccessManagement({
           />
         </label>
 
-        <label className="text-sm font-medium text-slate-700">
-          Working warehouse
-          <select
-            value={form.workingWarehouse}
-            onChange={(e) => setForm({ ...form, workingWarehouse: e.target.value })}
-            className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-slate-900 outline-none focus:border-violet-500"
-          >
-            <option value="">Select warehouse</option>
-            {warehouses.map((warehouse) => (
-              <option key={warehouse} value={warehouse}>{warehouse}</option>
-            ))}
-          </select>
-        </label>
+        <div className="md:col-span-2">
+          <p className="mb-2 text-sm font-semibold text-slate-700">Working warehouses</p>
+          <div className="grid gap-2 md:grid-cols-2">
+            {warehouses.length ? warehouses.map((warehouse) => (
+              <label key={warehouse} className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700">
+                <input
+                  type="checkbox"
+                  checked={form.workingWarehouses.includes(warehouse)}
+                  onChange={() => handleWarehouseToggle(warehouse)}
+                  className="h-4 w-4 accent-violet-600"
+                />
+                {warehouse}
+              </label>
+            )) : (
+              <p className="text-sm text-slate-500">No warehouses available.</p>
+            )}
+          </div>
+        </div>
 
         <div className="md:col-span-2">
           <p className="mb-2 text-sm font-semibold text-slate-700">Allowed pages</p>
@@ -270,11 +296,11 @@ export default function UserAccessManagement({
                   <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-700">
                     {user.role}
                   </span>
-                  {user.workingWarehouse ? (
-                    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-violet-700">
-                      {user.workingWarehouse}
+                  {assignedWarehouses(user).map((warehouse) => (
+                    <span key={`${user.id}-${warehouse}`} className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-violet-700">
+                      {warehouse}
                     </span>
-                  ) : null}
+                  ))}
                 </div>
               </div>
 

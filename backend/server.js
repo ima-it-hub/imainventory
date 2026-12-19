@@ -38,6 +38,8 @@ const { getSavedTcrReport, syncTcrReport } = require('./src/services/tcr');
 const {
   ADMIN_CREDENTIALS,
   sanitizeAllowedPages,
+  sanitizeWorkingWarehouses,
+  warehousesFromUserRow,
   VALID_PAGES,
   canViewTeamTask,
   canCommentOnTeamTask,
@@ -133,6 +135,26 @@ async function getTaskSessionUser(req) {
     LIMIT 1;
   `, [token]);
   return rows[0] || null;
+}
+
+function publicUser(user) {
+  const workingWarehouses = warehousesFromUserRow(user);
+  return {
+    id: user.id,
+    username: user.username,
+    fullName: user.full_name || user.username,
+    role: user.role || 'user',
+    allowedPages: Array.isArray(user.allowed_pages) ? sanitizeAllowedPages(user.allowed_pages) : [],
+    workingWarehouses,
+    workingWarehouse: workingWarehouses[0] || '',
+  };
+}
+
+function requestedWorkingWarehouses(body = {}) {
+  if (Object.prototype.hasOwnProperty.call(body, 'workingWarehouses')) {
+    return sanitizeWorkingWarehouses(body.workingWarehouses);
+  }
+  return sanitizeWorkingWarehouses(body.workingWarehouse);
 }
 
 function canUseTeamTasks(user) {
@@ -881,7 +903,7 @@ app.post('/api/auth/login', async (req, res) => {
     }
 
     const rows = await query(
-      'SELECT id, username, password, full_name, role, allowed_pages, working_warehouse FROM users WHERE LOWER(username) = LOWER($1) ORDER BY (username = $1) DESC, id ASC LIMIT 1;',
+      'SELECT id, username, password, full_name, role, allowed_pages, working_warehouse, working_warehouses FROM users WHERE LOWER(username) = LOWER($1) ORDER BY (username = $1) DESC, id ASC LIMIT 1;',
       [normalizedUsername],
     );
 
@@ -899,14 +921,7 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid username or password.' });
     }
 
-    const safeUser = {
-      id: user.id,
-      username: user.username,
-      fullName: user.full_name || user.username,
-      role: user.role || 'user',
-      allowedPages: Array.isArray(user.allowed_pages) ? sanitizeAllowedPages(user.allowed_pages) : [],
-      workingWarehouse: String(user.working_warehouse || '').trim(),
-    };
+    const safeUser = publicUser(user);
     const sessionToken = crypto.randomBytes(32).toString('hex');
     await query(`
       INSERT INTO app_sessions (session_token, user_id, expires_at)
@@ -923,15 +938,8 @@ app.post('/api/auth/login', async (req, res) => {
 
 app.get('/api/users', async (req, res) => {
   try {
-    const rows = await query('SELECT id, username, full_name, role, allowed_pages, working_warehouse FROM users ORDER BY username ASC;');
-    const users = rows.map((user) => ({
-      id: user.id,
-      username: user.username,
-      fullName: user.full_name || user.username,
-      role: user.role || 'user',
-      allowedPages: Array.isArray(user.allowed_pages) ? sanitizeAllowedPages(user.allowed_pages) : [],
-      workingWarehouse: String(user.working_warehouse || '').trim(),
-    }));
+    const rows = await query('SELECT id, username, full_name, role, allowed_pages, working_warehouse, working_warehouses FROM users ORDER BY username ASC;');
+    const users = rows.map((user) => publicUser(user));
 
     res.json({ users, count: users.length });
   } catch (error) {
@@ -1181,7 +1189,7 @@ app.post('/api/team-tasks/:id/comments', async (req, res) => {
 
 app.post('/api/users', async (req, res) => {
   try {
-    const { username, password, fullName, role, allowedPages, workingWarehouse } = req.body || {};
+    const { username, password, fullName, role, allowedPages } = req.body || {};
     const cleanUsername = String(username || '').trim();
     const cleanPassword = String(password || '').trim();
 
@@ -1190,23 +1198,16 @@ app.post('/api/users', async (req, res) => {
     }
 
     const safeAllowedPages = sanitizeAllowedPages(allowedPages || []);
-    const safeWorkingWarehouse = String(workingWarehouse || '').trim();
+    const safeWorkingWarehouses = requestedWorkingWarehouses(req.body || {});
     const row = await query(`
-      INSERT INTO users (username, password, full_name, role, allowed_pages, working_warehouse)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING id, username, full_name, role, allowed_pages, working_warehouse;
-    `, [cleanUsername, cleanPassword, String(fullName || '').trim() || cleanUsername, String(role || 'user').trim() || 'user', safeAllowedPages, safeWorkingWarehouse || null]);
+      INSERT INTO users (username, password, full_name, role, allowed_pages, working_warehouse, working_warehouses)
+      VALUES ($1, $2, $3, $4, $5, $6, $7)
+      RETURNING id, username, full_name, role, allowed_pages, working_warehouse, working_warehouses;
+    `, [cleanUsername, cleanPassword, String(fullName || '').trim() || cleanUsername, String(role || 'user').trim() || 'user', safeAllowedPages, safeWorkingWarehouses[0] || null, safeWorkingWarehouses]);
 
     const user = row[0];
     res.status(201).json({
-      user: {
-        id: user.id,
-        username: user.username,
-        fullName: user.full_name || user.username,
-        role: user.role || 'user',
-        allowedPages: Array.isArray(user.allowed_pages) ? sanitizeAllowedPages(user.allowed_pages) : [],
-        workingWarehouse: String(user.working_warehouse || '').trim(),
-      },
+      user: publicUser(user),
       message: 'User created successfully.',
     });
   } catch (error) {
@@ -1218,7 +1219,7 @@ app.post('/api/users', async (req, res) => {
 app.put('/api/users/:id', async (req, res) => {
   try {
     const { id } = req.params;
-    const { username, fullName, role, allowedPages, password, workingWarehouse } = req.body || {};
+    const { username, fullName, role, allowedPages, password } = req.body || {};
     const cleanUsername = String(username || '').trim();
     const safeAllowedPages = sanitizeAllowedPages(allowedPages || []);
 
@@ -1237,7 +1238,14 @@ app.put('/api/users/:id', async (req, res) => {
     updates.push('full_name = $' + (params.length + 1)); params.push(String(fullName || '').trim() || cleanUsername);
     updates.push('role = $' + (params.length + 1)); params.push(String(role || 'user').trim() || 'user');
     updates.push('allowed_pages = $' + (params.length + 1)); params.push(safeAllowedPages);
-    updates.push('working_warehouse = $' + (params.length + 1)); params.push(String(workingWarehouse || '').trim() || null);
+    if (
+      Object.prototype.hasOwnProperty.call(req.body || {}, 'workingWarehouses')
+      || Object.prototype.hasOwnProperty.call(req.body || {}, 'workingWarehouse')
+    ) {
+      const safeWorkingWarehouses = requestedWorkingWarehouses(req.body || {});
+      updates.push('working_warehouse = $' + (params.length + 1)); params.push(safeWorkingWarehouses[0] || null);
+      updates.push('working_warehouses = $' + (params.length + 1)); params.push(safeWorkingWarehouses);
+    }
 
     if (password && String(password).trim()) {
       updates.push('password = $' + (params.length + 1));
@@ -1248,19 +1256,12 @@ app.put('/api/users/:id', async (req, res) => {
       UPDATE users
       SET ${updates.join(', ')}
       WHERE id = $${params.length + 1}
-      RETURNING id, username, full_name, role, allowed_pages, working_warehouse;
+      RETURNING id, username, full_name, role, allowed_pages, working_warehouse, working_warehouses;
     `, [...params, Number(id)]);
 
     const user = row[0];
     res.json({
-      user: {
-        id: user.id,
-        username: user.username,
-        fullName: user.full_name || user.username,
-        role: user.role || 'user',
-        allowedPages: Array.isArray(user.allowed_pages) ? sanitizeAllowedPages(user.allowed_pages) : [],
-        workingWarehouse: String(user.working_warehouse || '').trim(),
-      },
+      user: publicUser(user),
       message: 'User updated successfully.',
     });
   } catch (error) {

@@ -5,6 +5,30 @@ const ADMIN_CREDENTIALS = {
   password: '20199@Ima',
 };
 
+function sanitizeWorkingWarehouses(value, fallback = '') {
+  const source = Array.isArray(value) ? value : (value ? [value] : []);
+  const unique = [];
+
+  for (const entry of source) {
+    const name = String(entry || '').trim();
+    if (!name) continue;
+    if (!unique.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
+      unique.push(name);
+    }
+  }
+
+  if (!unique.length) {
+    const fallbackName = String(fallback || '').trim();
+    if (fallbackName) unique.push(fallbackName);
+  }
+
+  return unique;
+}
+
+function warehousesFromUserRow(user) {
+  return sanitizeWorkingWarehouses(user?.working_warehouses, user?.working_warehouse);
+}
+
 function sanitizeAllowedPages(value) {
   const list = Array.isArray(value) ? value : [];
   const unique = [];
@@ -49,6 +73,8 @@ module.exports = {
   VALID_PAGES,
   ADMIN_CREDENTIALS,
   sanitizeAllowedPages,
+  sanitizeWorkingWarehouses,
+  warehousesFromUserRow,
   canAccessPage,
   canViewTeamTask,
   canCommentOnTeamTask,

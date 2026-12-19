@@ -129,6 +129,7 @@ async function initializeDatabase() {
       role VARCHAR(50) NOT NULL DEFAULT 'user',
       allowed_pages TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
       working_warehouse VARCHAR(255),
+      working_warehouses TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
       created_at TIMESTAMP DEFAULT NOW()
     );
   `;
@@ -422,6 +423,14 @@ async function initializeDatabase() {
   await query(teamTaskCommentsTable);
   await query(teamTaskReadsTable);
   await query('ALTER TABLE users ADD COLUMN IF NOT EXISTS working_warehouse VARCHAR(255);');
+  await query("ALTER TABLE users ADD COLUMN IF NOT EXISTS working_warehouses TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];");
+  await query(`
+    UPDATE users
+    SET working_warehouses = ARRAY[working_warehouse]
+    WHERE working_warehouse IS NOT NULL
+      AND TRIM(working_warehouse) <> ''
+      AND (working_warehouses IS NULL OR cardinality(working_warehouses) = 0);
+  `);
   await query(logisticsOrdersTable);
   await query('ALTER TABLE logistics_orders ADD COLUMN IF NOT EXISTS warehouse_name VARCHAR(255);');
   await query('ALTER TABLE logistics_orders ADD COLUMN IF NOT EXISTS warehouse_id INTEGER;');

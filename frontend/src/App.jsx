@@ -120,8 +120,35 @@ function isAdminUser(user) {
   return String(user?.role || '').trim().toLowerCase() === 'admin'
 }
 
+function assignedWarehousesFor(user) {
+  const list = Array.isArray(user?.workingWarehouses) ? user.workingWarehouses : []
+  const cleaned = []
+  for (const warehouse of list) {
+    const name = String(warehouse || '').trim()
+    if (name && !cleaned.some((existing) => existing.toLowerCase() === name.toLowerCase())) {
+      cleaned.push(name)
+    }
+  }
+  if (cleaned.length) return cleaned
+  const single = String(user?.workingWarehouse || '').trim()
+  return single ? [single] : []
+}
+
 function assignedWarehouseFor(user) {
-  return String(user?.workingWarehouse || '').trim()
+  return assignedWarehousesFor(user)[0] || ''
+}
+
+function warehouseAllowedFor(user, warehouse) {
+  const name = String(warehouse || '').trim().toLowerCase()
+  if (!name) return false
+  if (isAdminUser(user)) return true
+  return assignedWarehousesFor(user).some((assigned) => assigned.toLowerCase() === name)
+}
+
+function activeWarehouseFor(user, selectedWarehouse) {
+  const selected = String(selectedWarehouse || '').trim()
+  if (warehouseAllowedFor(user, selected)) return selected
+  return assignedWarehouseFor(user) || (isAdminUser(user) ? selected : '')
 }
 
 function escapeXml(value) {
@@ -423,8 +450,10 @@ function App() {
   const [selectedWarehouse, setSelectedWarehouse] = useState('')
   const systemQuantityImportInputRef = useRef(null)
   const isAdmin = isAdminUser(currentUser)
-  const assignedWarehouse = assignedWarehouseFor(currentUser)
-  const canSelectWarehouse = isAdmin
+  const assignedWarehouses = assignedWarehousesFor(currentUser)
+  const assignedWarehouse = assignedWarehouses[0] || ''
+  const canSelectWarehouse = isAdmin || assignedWarehouses.length > 1
+  const selectableWarehouses = isAdmin ? warehouses : assignedWarehouses
   const [employees, setEmployees] = useState([])
   const authenticatedEmployeeId = employees.find((employee) => {
     const employeeIdValue = String(employee.employee_id || '').trim().toLowerCase()
@@ -584,8 +613,7 @@ function App() {
   function applyQrScannedItem(item) {
     const warehouseName = String(item.warehouse_name || '').trim()
     if (
-      isAdminUser(currentUserRef.current)
-      && warehouseName
+      warehouseAllowedFor(currentUserRef.current, warehouseName)
       && warehouseName !== String(selectedWarehouseRef.current || '').trim()
     ) {
       setSelectedWarehouse(warehouseName)
@@ -1655,9 +1683,7 @@ function App() {
   async function searchItems(value = query, { silent = false, append = false } = {}) {
     const term = (value ?? query).trim()
     const warehouseForQuery = String(
-      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
-        ? assignedWarehouseFor(currentUser)
-        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+      activeWarehouseFor(currentUser, selectedWarehouse),
     ).trim() || 'Main warehouse'
 
     if (append) {
@@ -1787,9 +1813,7 @@ function App() {
 
   async function handleExportInventoryItems() {
     const warehouse = String(
-      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
-        ? assignedWarehouseFor(currentUser)
-        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+      activeWarehouseFor(currentUser, selectedWarehouse),
     ).trim()
 
     if (!warehouse) {
@@ -1873,9 +1897,7 @@ function App() {
     if (!file) return
 
     const warehouse = String(
-      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
-        ? assignedWarehouseFor(currentUser)
-        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+      activeWarehouseFor(currentUser, selectedWarehouse),
     ).trim()
     if (!warehouse) {
       setError('Select a warehouse before importing system quantities.')
@@ -1917,9 +1939,7 @@ function App() {
 
   async function handlePrintWarehouseQrLabels() {
     const warehouse = String(
-      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
-        ? assignedWarehouseFor(currentUser)
-        : (selectedWarehouse || assignedWarehouseFor(currentUser) || ''),
+      activeWarehouseFor(currentUser, selectedWarehouse),
     ).trim()
 
     if (!warehouse) {
@@ -2074,9 +2094,7 @@ function App() {
 
   async function loadWarehouseInventorySummary(warehouseName = selectedWarehouse) {
     const warehouse = String(
-      (!isAdminUser(currentUser) && assignedWarehouseFor(currentUser))
-        ? assignedWarehouseFor(currentUser)
-        : (warehouseName || assignedWarehouseFor(currentUser) || ''),
+      activeWarehouseFor(currentUser, warehouseName),
     ).trim()
 
     if (!warehouse) {
@@ -2144,11 +2162,12 @@ function App() {
       const nextUser = data.user
       setCurrentUser(nextUser)
       setAllowedPages(nextUser.allowedPages || [])
-      if (nextUser.workingWarehouse) {
+      const assigned = assignedWarehousesFor(nextUser)
+      if (assigned.length) {
         if (isAdminUser(nextUser)) {
-        setSelectedWarehouse((current) => String(current || '').trim() || nextUser.workingWarehouse)
+          setSelectedWarehouse((current) => String(current || '').trim() || assigned[0])
         } else {
-          setSelectedWarehouse(nextUser.workingWarehouse)
+          setSelectedWarehouse(assigned[0])
         }
       }
       setIsAuthenticated(true)
@@ -2189,11 +2208,12 @@ function App() {
       if (currentUser && currentUser.id === userId) {
         setCurrentUser({ ...data.user, sessionToken: currentUser.sessionToken })
         setAllowedPages(data.user.allowedPages || [])
-        if (data.user.workingWarehouse) {
+        const assigned = assignedWarehousesFor(data.user)
+        if (assigned.length) {
           if (isAdminUser(data.user)) {
-          setSelectedWarehouse((current) => String(current || '').trim() || data.user.workingWarehouse)
+            setSelectedWarehouse((current) => String(current || '').trim() || assigned[0])
           } else {
-            setSelectedWarehouse(data.user.workingWarehouse)
+            setSelectedWarehouse((current) => (warehouseAllowedFor(data.user, current) ? current : assigned[0]))
           }
         }
       }
@@ -2241,9 +2261,13 @@ function App() {
   useEffect(() => {
     if (!isAuthenticated || !currentUser) return
 
-    const assigned = assignedWarehouseFor(currentUser)
-    if (!isAdminUser(currentUser) && assigned) {
-      setSelectedWarehouse(assigned)
+    const assignedList = assignedWarehousesFor(currentUser)
+    const assigned = assignedList[0] || ''
+    if (!isAdminUser(currentUser) && assignedList.length) {
+      setSelectedWarehouse((current) => {
+        const currentValue = String(current || '').trim().toLowerCase()
+        return assignedList.find((warehouse) => warehouse.toLowerCase() === currentValue) || assigned
+      })
       return
     }
 
@@ -2261,6 +2285,27 @@ function App() {
     if (!isAuthenticated) return
     loadUsers()
   }, [isAuthenticated])
+
+  useEffect(() => {
+    if (!isAuthenticated || !currentUser?.id || !users.length) return
+    const fresh = users.find((user) => Number(user.id) === Number(currentUser.id))
+    if (!fresh) return
+
+    const sameWarehouses = JSON.stringify(assignedWarehousesFor(fresh)) === JSON.stringify(assignedWarehousesFor(currentUser))
+    const samePages = JSON.stringify(fresh.allowedPages || []) === JSON.stringify(currentUser.allowedPages || [])
+    if (
+      sameWarehouses
+      && samePages
+      && fresh.role === currentUser.role
+      && fresh.username === currentUser.username
+      && (fresh.fullName || fresh.username) === (currentUser.fullName || currentUser.username)
+    ) {
+      return
+    }
+
+    setCurrentUser((previous) => ({ ...previous, ...fresh, sessionToken: previous.sessionToken }))
+    setAllowedPages(fresh.allowedPages || [])
+  }, [isAuthenticated, users, currentUser])
 
   useEffect(() => {
     async function fetchEmployees() {
@@ -3087,20 +3132,20 @@ function App() {
               </div>
 
               {activeView === 'inventory' || activeView === 'logistics' || activeView === 'status-dashboard' || activeView === 'transfer' || activeView === 'demand-transfer' || activeView === 'vente-ratee' || activeView === 'qr-scan' || activeView === 'schedule' ? (
-                <div className="header-actions hidden items-center gap-3 md:flex">
+                <div className="header-actions flex items-center gap-3">
                   {canSelectWarehouse ? (
                   <select
                     value={selectedWarehouse}
                     onChange={(e) => setSelectedWarehouse(String(e.target.value).trim())}
                     className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-800 outline-none ring-0 transition focus:border-sky-500 focus:shadow-sm"
                   >
-                    {warehouses.length ? warehouses.map((warehouse) => (
+                    {selectableWarehouses.length ? selectableWarehouses.map((warehouse) => (
                       <option key={warehouse} value={warehouse}>{warehouse}</option>
                     )) : <option value="">Select warehouse</option>}
                   </select>
                   ) : (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-800">
-                      {assignedWarehouse || selectedWarehouse || 'No warehouse assigned'}
+                      {selectedWarehouse || assignedWarehouse || 'No warehouse assigned'}
                     </div>
                   )}
 

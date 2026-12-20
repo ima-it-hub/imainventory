@@ -2293,7 +2293,24 @@ function App() {
       if (!response.ok) throw new Error(data.error || 'Unable to load count list items')
       setCountListCountedEnabled(Boolean(data.countedEnabled))
       setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
-      setCountListItems(data.items || [])
+      let nextItems = data.items || []
+      if (mode === 'uncounted' && nextItems.some((item) => item.system_qty == null && item.current_quantity == null)) {
+        const searchParams = new URLSearchParams({
+          warehouse,
+          countStatus: 'uncounted',
+          limit: '20000',
+        })
+        const searchResponse = await fetch(`${API_URL}/api/items/search?${searchParams.toString()}`)
+        const searchData = await searchResponse.json()
+        if (searchResponse.ok) {
+          const quantityById = new Map((searchData.items || []).map((item) => [item.id, item.system_qty ?? item.current_quantity]))
+          nextItems = nextItems.map((item) => ({
+            ...item,
+            system_qty: quantityById.has(item.id) ? quantityById.get(item.id) : item.system_qty,
+          }))
+        }
+      }
+      setCountListItems(nextItems)
     } catch (err) {
       setError(err.message)
     } finally {
@@ -3599,12 +3616,15 @@ function App() {
                               <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
                                 <tr>
                                   <th className="px-3 py-2 font-semibold">Item</th>
+                                  {countListOpen === 'uncounted' ? (
+                                    <th className="px-3 py-2 text-right font-semibold">System qty</th>
+                                  ) : null}
                                 </tr>
                               </thead>
                               <tbody>
                                 {countListLoading ? (
                                   <tr>
-                                    <td className="px-3 py-4 text-slate-500">Loading items...</td>
+                                    <td colSpan={countListOpen === 'uncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">Loading items...</td>
                                   </tr>
                                 ) : countListItems.length ? countListItems.map((item) => (
                                   <tr key={item.id} className="border-t border-slate-100">
@@ -3617,10 +3637,15 @@ function App() {
                                         {item.name}
                                       </button>
                                     </td>
+                                    {countListOpen === 'uncounted' ? (
+                                      <td className="px-3 py-2 text-right tabular-nums text-slate-700">
+                                        {Number(item.system_qty ?? item.current_quantity ?? 0)}
+                                      </td>
+                                    ) : null}
                                   </tr>
                                 )) : (
                                   <tr>
-                                    <td className="px-3 py-4 text-slate-500">No items match this count.</td>
+                                    <td colSpan={countListOpen === 'uncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">No items match this count.</td>
                                   </tr>
                                 )}
                               </tbody>

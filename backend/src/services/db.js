@@ -470,7 +470,7 @@ async function getCountListItemNames(warehouseName, countFilter = null) {
 
   const params = [trimmedWarehouse];
   const sql = `
-    SELECT i.id, i.name, i.sku, i.warehouse_name, COALESCE(count_stats.counted_times, 0) AS counted_times
+    SELECT i.id, i.name, i.sku, i.warehouse_name, i.current_quantity AS system_qty, COALESCE(count_stats.counted_times, 0) AS counted_times
     FROM inventory_items i
     ${INVENTORY_COUNT_JOIN}
     WHERE TRIM(i.warehouse_name) = $1

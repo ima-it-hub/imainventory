@@ -304,15 +304,6 @@ function splitWarehouseSku(value, warehouses) {
   return { sku, warehouse }
 }
 
-function pickScannedItem(items, sku, warehouse) {
-  const wantedSku = String(sku || '').trim().toLowerCase()
-  return (items || []).find((item) => {
-    const skuMatches = !wantedSku || String(item.sku || '').trim().toLowerCase() === wantedSku
-    const warehouseMatches = !warehouse || sameWarehouseName(item.warehouse_name, warehouse)
-    return skuMatches && warehouseMatches
-  }) || null
-}
-
 async function lookupInventoryFromQr(cleaned, selectedWarehouse, warehouses = []) {
   let parsed = null
   try {
@@ -329,31 +320,23 @@ async function lookupInventoryFromQr(cleaned, selectedWarehouse, warehouses = []
   const warehouseFromQr = String(parsed?.warehouse || suffixMatch?.warehouse || '').trim()
   const skuFromQr = String(parsed?.sku || suffixMatch?.sku || '').trim()
 
-  let itemFromId = null
   const itemId = Number(parsed?.id || parsed?.itemId)
-  if (Number.isInteger(itemId) && itemId > 0) {
-    const response = await fetch(`${API_URL}/api/items/${itemId}`)
-    if (response.ok) {
-      const item = await response.json()
-      if (item?.id) itemFromId = item
-    }
-  }
-
-  if (itemFromId && (!warehouseFromQr || sameWarehouseName(itemFromId.warehouse_name, warehouseFromQr))) {
-    return { item: itemFromId }
-  }
-
   const lookupValue = skuFromQr || parsed?.warehouseSku || parsed?.sku || parsed?.value || cleaned
-  const params = new URLSearchParams({ q: String(lookupValue) })
+  const params = new URLSearchParams()
+  if (Number.isInteger(itemId) && itemId > 0) params.set('id', String(itemId))
+  if (skuFromQr) params.set('sku', skuFromQr)
+  params.set('q', String(lookupValue))
   if (warehouseFromQr) {
     params.set('warehouse', warehouseFromQr)
   } else if (!parsed?.warehouseSku && !suffixMatch && String(selectedWarehouse || '').trim()) {
     params.set('warehouse', String(selectedWarehouse).trim())
   }
-  const response = await fetch(`${API_URL}/api/items/search?${params.toString()}`)
+
+  const response = await fetch(`${API_URL}/api/items/lookup?${params.toString()}`)
+  if (response.status === 404) return {}
   const data = await response.json()
-  const item = pickScannedItem(data.items, skuFromQr || itemFromId?.sku, warehouseFromQr) || itemFromId
-  return item ? { item } : {}
+  if (!response.ok) throw new Error(data.error || 'Unable to look up the scanned item')
+  return data.item ? { item: data.item } : {}
 }
 
 function isIgnorableQrScanError(error) {
@@ -597,6 +580,9 @@ function App() {
   const currentUserRef = useRef(currentUser)
   const qrCameraErrorShownRef = useRef(false)
   const qrScanPopupOpenRef = useRef(false)
+  const qrLookupBusyRef = useRef(false)
+  const qrScanHoldRef = useRef(false)
+  const qrLastScanRef = useRef({ text: '', at: 0 })
   selectedWarehouseRef.current = selectedWarehouse
   warehousesRef.current = warehouses
   currentUserRef.current = currentUser
@@ -606,7 +592,10 @@ function App() {
   loadingMoreItemsRef.current = loadingMoreItems
 
   function closeQrScanPopup() {
+    qrScanPopupOpenRef.current = false
+    qrScanHoldRef.current = false
     setQrScanPopupOpen(false)
+    resumeQrScanner()
     setSelectedItem(null)
     setQrScanShowroomQty('')
     setQrScanDepotQty('')
@@ -614,7 +603,25 @@ function App() {
     setQrScanCalculator(null)
   }
 
+  function pauseQrScanner() {
+    try {
+      qrScanScannerRef.current?.pause(false)
+    } catch {
+      // Scanner is not running yet.
+    }
+  }
+
+  function resumeQrScanner() {
+    try {
+      qrScanScannerRef.current?.resume()
+    } catch {
+      // Scanner is not running yet.
+    }
+  }
+
   function applyQrScannedItem(item) {
+    qrScanPopupOpenRef.current = true
+    qrScanHoldRef.current = true
     const warehouseName = String(item.warehouse_name || '').trim()
     if (
       warehouseAllowedFor(currentUserRef.current, warehouseName)
@@ -1599,16 +1606,24 @@ function App() {
 
     scanner.render(
       async (decodedText) => {
-        if (qrScanPopupOpenRef.current) return
+        if (qrScanPopupOpenRef.current || qrLookupBusyRef.current || qrScanHoldRef.current) return
         const cleaned = String(decodedText || '').trim()
         if (!cleaned) {
           setError('No QR code content was detected.')
           return
         }
 
+        const now = Date.now()
+        if (qrLastScanRef.current.text === cleaned && now - qrLastScanRef.current.at < 2500) return
+
+        qrLookupBusyRef.current = true
+        qrLastScanRef.current = { text: cleaned, at: now }
+        pauseQrScanner()
+
         try {
           const resolved = await lookupInventoryFromQr(cleaned, selectedWarehouseRef.current, warehousesRef.current)
           if (resolved?.order) {
+            qrScanHoldRef.current = true
             const parsed = resolved.order
             setPendingOrderDetails({
               id: parsed.id,
@@ -1638,6 +1653,9 @@ function App() {
           setQrScanShowroomQty('')
           setQrScanDepotQty('')
             setError('This QR code does not match any item in the database.')
+        } finally {
+          qrLookupBusyRef.current = false
+          if (!qrScanPopupOpenRef.current && !qrScanHoldRef.current) resumeQrScanner()
         }
       },
       (scanError) => {
@@ -2136,10 +2154,10 @@ function App() {
   }
 
   useEffect(() => {
-    if (!selectedWarehouse) return
+    if (activeView !== 'inventory' || !selectedWarehouse) return
     searchItems('')
     loadWarehouseInventorySummary(selectedWarehouse)
-  }, [selectedWarehouse, itemFilter, countStatus, countedTimesInput])
+  }, [activeView, selectedWarehouse, itemFilter, countStatus, countedTimesInput])
 
   async function loadUsers() {
     try {
@@ -2847,7 +2865,7 @@ function App() {
       setResult(data)
       const countedWarehouse = String(item.warehouse_name || '').trim().toLowerCase()
       const listWarehouse = String(selectedWarehouse || assignedWarehouseFor(currentUser) || '').trim().toLowerCase()
-      if (!countedWarehouse || countedWarehouse === listWarehouse) {
+      if (activeView === 'inventory' && (!countedWarehouse || countedWarehouse === listWarehouse)) {
       await searchItems('')
         await loadWarehouseInventorySummary(selectedWarehouse || item.warehouse_name)
       }
@@ -3398,7 +3416,11 @@ function App() {
                   <OrderDetailsDialog
                     key={pendingOrderDetails.orderNumber || pendingOrderDetails.id}
                     order={pendingOrderDetails}
-                    onClose={() => setPendingOrderDetails(null)}
+                    onClose={() => {
+                      qrScanHoldRef.current = false
+                      setPendingOrderDetails(null)
+                      resumeQrScanner()
+                    }}
                     onFetchOrderDetails={handleFetchOrderDetails}
                     onSavePhysicalQuantities={handleSaveOrderPhysicalQuantities}
                     authenticatedEmployeeId={authenticatedEmployeeId}

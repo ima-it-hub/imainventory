@@ -615,6 +615,9 @@ async function initializeDatabase() {
   await query(sampleLogisticsOrders);
   await query('ALTER TABLE audit_history ADD COLUMN IF NOT EXISTS warehouse_name VARCHAR(255);');
   await query('ALTER TABLE physical_counts ADD COLUMN IF NOT EXISTS warehouse_name VARCHAR(255);');
+  await query('CREATE INDEX IF NOT EXISTS idx_physical_counts_item_created ON physical_counts (item_id, created_at DESC);');
+  await query('CREATE INDEX IF NOT EXISTS idx_inventory_items_sku ON inventory_items (sku);');
+  await query('CREATE INDEX IF NOT EXISTS idx_inventory_items_warehouse_sku ON inventory_items (warehouse_name, sku);');
   await query(`
     UPDATE audit_history ah
     SET warehouse_name = TRIM(ii.warehouse_name)

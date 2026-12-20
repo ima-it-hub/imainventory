@@ -11,6 +11,7 @@ const {
   getWarehouseInventorySummary,
   getItemById,
   getItemBySkuAndWarehouse,
+  lookupInventoryItem,
   getSystemQuantityForItem,
   syncOdbcToSupabase,
   attachWarehouseSkuRows,
@@ -319,6 +320,24 @@ app.get('/api/items/summary', async (req, res) => {
   } catch (error) {
     console.error('Inventory summary fetch error:', error);
     res.status(500).json({ error: 'Unable to fetch inventory summary', details: error.message });
+  }
+});
+
+app.get('/api/items/lookup', async (req, res) => {
+  try {
+    const item = await lookupInventoryItem({
+      id: req.query.id,
+      sku: req.query.sku,
+      warehouse: req.query.warehouse,
+      code: req.query.q,
+    });
+    if (!item) {
+      return res.status(404).json({ error: 'Item not found' });
+    }
+    res.json({ item });
+  } catch (error) {
+    console.error('Item lookup error:', error);
+    res.status(500).json({ error: 'Unable to look up inventory item', details: error.message });
   }
 });
 
@@ -3617,6 +3636,10 @@ async function bootstrap() {
     });
   }
 }
+
+process.on('unhandledRejection', (error) => {
+  console.error('Unhandled rejection:', error);
+});
 
 module.exports = app;
 

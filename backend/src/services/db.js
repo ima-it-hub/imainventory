@@ -53,46 +53,34 @@ const INVENTORY_ITEM_SELECT = `
       i.colisage,
       i.packing_label,
       i.warehouse_name,
-      COALESCE((
-        SELECT COUNT(*)
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-      ), 0) AS counted_times,
-      COALESCE((
-        SELECT pc.physical_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0) AS last_counted_qty,
-      COALESCE((
-        SELECT pc.showroom_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0) AS last_showroom_qty,
-      COALESCE((
-        SELECT pc.depot_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0) AS last_depot_qty,
-      COALESCE((
-        SELECT pc.difference_quantity
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), 0) AS last_delta_qty,
-      COALESCE((
-        SELECT pc.employee_id
-        FROM physical_counts pc
-        WHERE pc.item_id = i.id AND TRIM(pc.warehouse_name) = TRIM(i.warehouse_name)
-        ORDER BY pc.created_at DESC
-        LIMIT 1
-      ), '') AS last_counted_employee
+      COALESCE(count_stats.counted_times, 0) AS counted_times,
+      COALESCE(latest_count.last_counted_qty, 0) AS last_counted_qty,
+      COALESCE(latest_count.last_showroom_qty, 0) AS last_showroom_qty,
+      COALESCE(latest_count.last_depot_qty, 0) AS last_depot_qty,
+      COALESCE(latest_count.last_delta_qty, 0) AS last_delta_qty,
+      COALESCE(latest_count.last_counted_employee, '') AS last_counted_employee
+`;
+
+const INVENTORY_COUNT_JOIN = `
+  LEFT JOIN LATERAL (
+    SELECT COUNT(*)::int AS counted_times
+    FROM physical_counts pc
+    WHERE pc.item_id = i.id
+      AND TRIM(COALESCE(pc.warehouse_name, '')) = TRIM(COALESCE(i.warehouse_name, ''))
+  ) count_stats ON TRUE
+  LEFT JOIN LATERAL (
+    SELECT
+      pc.physical_quantity AS last_counted_qty,
+      pc.showroom_quantity AS last_showroom_qty,
+      pc.depot_quantity AS last_depot_qty,
+      pc.difference_quantity AS last_delta_qty,
+      pc.employee_id AS last_counted_employee
+    FROM physical_counts pc
+    WHERE pc.item_id = i.id
+      AND TRIM(COALESCE(pc.warehouse_name, '')) = TRIM(COALESCE(i.warehouse_name, ''))
+    ORDER BY pc.created_at DESC, pc.id DESC
+    LIMIT 1
+  ) latest_count ON TRUE
 `;
 
 function normalizeOdbcItem(row) {
@@ -288,6 +276,7 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     SELECT
       ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
     WHERE (
       i.sku ILIKE $1
       OR i.barcode ILIKE $1
@@ -353,6 +342,7 @@ async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true
     SELECT
       ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
     WHERE TRIM(i.warehouse_name) = $1
       ${mismatchClause}
       ${countFilterClause(countFilter, params)}
@@ -371,6 +361,7 @@ async function getItemBySkuAndWarehouse(sku, warehouseName) {
     SELECT
       ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
     WHERE LOWER(TRIM(i.sku)) = LOWER(TRIM($1))
       AND LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($2))
     LIMIT 1;
@@ -385,10 +376,63 @@ async function getItemById(itemId) {
     SELECT
       ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
     WHERE i.id = $1;
   `;
 
   return attachWarehouseSkuRows(await query(sql, [itemId]));
+}
+
+async function lookupInventoryItem({ id, sku, warehouse, code } = {}) {
+  const itemId = Number(id);
+  const wantedSku = String(sku || '').trim();
+  const wantedWarehouse = String(warehouse || '').trim();
+  const wantedCode = String(code || '').trim();
+
+  if (Number.isInteger(itemId) && itemId > 0) {
+    const rows = await getItemById(itemId);
+    const item = rows[0] || null;
+    if (item && (!wantedWarehouse || String(item.warehouse_name || '').trim().toLowerCase() === wantedWarehouse.toLowerCase())) {
+      return item;
+    }
+    if (item && wantedWarehouse) {
+      const warehouseItem = await getItemBySkuAndWarehouse(item.sku, wantedWarehouse);
+      if (warehouseItem) return warehouseItem;
+    }
+  }
+
+  if (wantedSku && wantedWarehouse) {
+    const item = await getItemBySkuAndWarehouse(wantedSku, wantedWarehouse);
+    if (item) return item;
+  }
+
+  const lookupCode = wantedSku || wantedCode;
+  if (!lookupCode) return null;
+
+  const params = [lookupCode];
+  let warehouseClause = '';
+  if (wantedWarehouse) {
+    params.push(wantedWarehouse);
+    warehouseClause = 'AND LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($2))';
+  }
+
+  const sql = `
+    SELECT
+      ${INVENTORY_ITEM_SELECT}
+    FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
+    WHERE (
+      LOWER(TRIM(i.sku)) = LOWER(TRIM($1))
+      OR LOWER(TRIM(COALESCE(i.barcode, ''))) = LOWER(TRIM($1))
+      OR LOWER(CONCAT(i.sku, '-', (${WAREHOUSE_CODE_SQL}))) = LOWER(TRIM($1))
+    )
+    ${warehouseClause}
+    ORDER BY i.name ASC
+    LIMIT 1;
+  `;
+
+  const rows = attachWarehouseSkuRows(await query(sql, params));
+  return rows[0] || null;
 }
 
 async function getSystemQuantityForItem(itemId) {
@@ -459,6 +503,7 @@ module.exports = {
   getWarehouseInventorySummary,
   getItemById,
   getItemBySkuAndWarehouse,
+  lookupInventoryItem,
   getSystemQuantityForItem,
   attachWarehouseSku,
   attachWarehouseSkuRows,

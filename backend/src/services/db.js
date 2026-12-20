@@ -8,9 +8,9 @@ const SYNC_BATCH_SIZE = 500;
 const pool = new Pool({
   connectionString: config.database.postgres.connectionString,
   ssl: { rejectUnauthorized: false },
-  max: 5,
-  idleTimeoutMillis: 15000,
-  connectionTimeoutMillis: 15000,
+  max: 4,
+  idleTimeoutMillis: 5000,
+  connectionTimeoutMillis: 10000,
 });
 
 pool.on('error', (error) => {
@@ -25,6 +25,10 @@ async function query(sql, params = []) {
   } finally {
     client.release();
   }
+}
+
+async function closePool() {
+  await pool.end();
 }
 
 function attachWarehouseSku(row) {
@@ -496,6 +500,7 @@ async function getWarehouseInventorySummary(warehouseName) {
 module.exports = {
   pool,
   query,
+  closePool,
   syncOdbcToSupabase,
   getItemBySearch,
   getWarehouseLabelItems,

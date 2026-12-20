@@ -4,6 +4,21 @@ try {
   // Optional: process env can still be provided by the host.
 }
 
+function postgresConnectionString(raw) {
+  const value = String(raw || '').trim();
+  if (!value) return value;
+
+  try {
+    const url = new URL(value);
+    if (url.hostname.endsWith('pooler.supabase.com') && (!url.port || url.port === '5432')) {
+      url.port = '6543';
+    }
+    return url.toString();
+  } catch {
+    return value;
+  }
+}
+
 module.exports = {
   app: {
     port: Number(process.env.PORT || 4000),
@@ -26,9 +41,10 @@ module.exports = {
         'Driver={PostgreSQL Unicode(x64)};Server=191.164.16.153;Port=5432;Database=rp_central;Uid=postgres;Pwd=;sslmode=disable;',
     },
     postgres: {
-      connectionString:
+      connectionString: postgresConnectionString(
         process.env.POSTGRES_CONNECTION_STRING ||
         'postgresql://postgres.mkvgxkhtwuwdcimuwhmk:STOREima%402023@aws-1-eu-west-1.pooler.supabase.com:5432/postgres',
+      ),
     },
   },
 };

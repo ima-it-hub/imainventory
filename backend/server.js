@@ -5,6 +5,7 @@ const multer = require('multer');
 const { v2: cloudinary } = require('cloudinary');
 const {
   query,
+  closePool,
   getItemBySearch,
   getWarehouseLabelItems,
   getMismatchedItemsForWarehouse,
@@ -3645,4 +3646,10 @@ module.exports = app;
 
 if (require.main === module) {
   bootstrap();
+
+  const shutdown = () => {
+    closePool().finally(() => process.exit(0));
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }

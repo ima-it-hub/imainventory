@@ -3643,6 +3643,6 @@ process.on('unhandledRejection', (error) => {
 
 module.exports = app;
 
-if (process.env.NODE_ENV !== 'production') {
+if (require.main === module) {
   bootstrap();
 }

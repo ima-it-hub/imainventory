@@ -10,6 +10,8 @@ const {
   getWarehouseLabelItems,
   getMismatchedItemsForWarehouse,
   getWarehouseInventorySummary,
+  getMismatchedItemNames,
+  getCountListItemNames,
   getItemById,
   getItemBySkuAndWarehouse,
   lookupInventoryItem,
@@ -306,6 +308,185 @@ app.get('/api/items/mismatched', async (req, res) => {
   } catch (error) {
     console.error('Inventory export items fetch error:', error);
     res.status(500).json({ error: 'Unable to fetch inventory items for export', details: error.message });
+  }
+});
+
+app.get('/api/inventory/recount-list', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required.' });
+    }
+
+    const rows = await query(
+      'SELECT enabled FROM warehouse_recount_lists WHERE LOWER(TRIM(warehouse_name)) = LOWER(TRIM($1)) LIMIT 1;',
+      [warehouse],
+    );
+    res.json({ warehouse, enabled: Boolean(rows[0]?.enabled) });
+  } catch (error) {
+    console.error('Recount list setting fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load the recount list setting', details: error.message });
+  }
+});
+
+app.put('/api/inventory/recount-list', async (req, res) => {
+  try {
+    const viewer = await getTaskSessionUser(req);
+    if (viewer?.role !== 'admin') {
+      return res.status(403).json({ error: 'Only an administrator can change the recount list.' });
+    }
+
+    const warehouse = String(req.body?.warehouse || '').trim();
+    const enabled = Boolean(req.body?.enabled);
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required.' });
+    }
+
+    await query(`
+      INSERT INTO warehouse_recount_lists (warehouse_name, enabled, updated_at)
+      VALUES ($1, $2, NOW())
+      ON CONFLICT (warehouse_name)
+      DO UPDATE SET enabled = EXCLUDED.enabled, updated_at = NOW();
+    `, [warehouse, enabled]);
+    if (enabled) {
+      await query(
+        'DELETE FROM item_recounts WHERE LOWER(TRIM(warehouse_name)) = LOWER(TRIM($1));',
+        [warehouse],
+      );
+    }
+    res.json({ warehouse, enabled });
+  } catch (error) {
+    console.error('Recount list setting update failed:', error);
+    res.status(500).json({ error: 'Unable to update the recount list setting', details: error.message });
+  }
+});
+
+app.put('/api/inventory/recount-mark', async (req, res) => {
+  try {
+    const itemId = Number(req.body?.itemId);
+    const warehouse = String(req.body?.warehouse || '').trim();
+    const recounted = Boolean(req.body?.recounted);
+    if (!Number.isInteger(itemId) || itemId <= 0 || !warehouse) {
+      return res.status(400).json({ error: 'Item and warehouse are required.' });
+    }
+
+    await query(`
+      INSERT INTO item_recounts (item_id, warehouse_name, recounted, updated_at)
+      VALUES ($1, $2, $3, NOW())
+      ON CONFLICT (item_id, warehouse_name)
+      DO UPDATE SET recounted = EXCLUDED.recounted, updated_at = NOW();
+    `, [itemId, warehouse, recounted]);
+    res.json({ itemId, warehouse, recounted });
+  } catch (error) {
+    console.error('Recount mark update failed:', error);
+    res.status(500).json({ error: 'Unable to update the recount mark', details: error.message });
+  }
+});
+
+app.get('/api/inventory/recount-items', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required.' });
+    }
+
+    const setting = await query(
+      'SELECT enabled FROM warehouse_recount_lists WHERE LOWER(TRIM(warehouse_name)) = LOWER(TRIM($1)) LIMIT 1;',
+      [warehouse],
+    );
+    if (!setting[0]?.enabled) {
+      return res.json({ warehouse, enabled: false, items: [], count: 0 });
+    }
+
+    const items = await getMismatchedItemNames(warehouse);
+    res.json({ warehouse, enabled: true, items, count: items.length });
+  } catch (error) {
+    console.error('Recount items fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load not matching items', details: error.message });
+  }
+});
+
+async function readCountListSetting(warehouse) {
+  const rows = await query(
+    `SELECT counted_enabled, uncounted_enabled
+     FROM warehouse_count_lists
+     WHERE LOWER(TRIM(warehouse_name)) = LOWER(TRIM($1))
+     LIMIT 1;`,
+    [warehouse],
+  );
+  return {
+    countedEnabled: Boolean(rows[0]?.counted_enabled),
+    uncountedEnabled: Boolean(rows[0]?.uncounted_enabled),
+  };
+}
+
+app.get('/api/inventory/count-list', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required.' });
+    }
+
+    const setting = await readCountListSetting(warehouse);
+    res.json({ warehouse, ...setting });
+  } catch (error) {
+    console.error('Count list setting fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load the count list setting', details: error.message });
+  }
+});
+
+app.put('/api/inventory/count-list', async (req, res) => {
+  try {
+    const viewer = await getTaskSessionUser(req);
+    if (viewer?.role !== 'admin') {
+      return res.status(403).json({ error: 'Only an administrator can change the count lists.' });
+    }
+
+    const warehouse = String(req.body?.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required.' });
+    }
+
+    const current = await readCountListSetting(warehouse);
+    const countedEnabled = req.body?.countedEnabled === undefined ? current.countedEnabled : Boolean(req.body.countedEnabled);
+    const uncountedEnabled = req.body?.uncountedEnabled === undefined ? current.uncountedEnabled : Boolean(req.body.uncountedEnabled);
+
+    await query(`
+      INSERT INTO warehouse_count_lists (warehouse_name, counted_enabled, uncounted_enabled, updated_at)
+      VALUES ($1, $2, $3, NOW())
+      ON CONFLICT (warehouse_name)
+      DO UPDATE SET
+        counted_enabled = EXCLUDED.counted_enabled,
+        uncounted_enabled = EXCLUDED.uncounted_enabled,
+        updated_at = NOW();
+    `, [warehouse, countedEnabled, uncountedEnabled]);
+    res.json({ warehouse, countedEnabled, uncountedEnabled });
+  } catch (error) {
+    console.error('Count list setting update failed:', error);
+    res.status(500).json({ error: 'Unable to update the count list setting', details: error.message });
+  }
+});
+
+app.get('/api/inventory/count-items', async (req, res) => {
+  try {
+    const warehouse = String(req.query.warehouse || '').trim();
+    if (!warehouse) {
+      return res.status(400).json({ error: 'A warehouse is required.' });
+    }
+
+    const setting = await readCountListSetting(warehouse);
+    const countFilter = parseCountFilter(req.query);
+    const wantsUncounted = countFilter?.status === 'uncounted' || countFilter?.times === 0;
+    const allowed = wantsUncounted ? setting.uncountedEnabled : setting.countedEnabled;
+    if (!allowed) {
+      return res.json({ warehouse, ...setting, items: [], count: 0 });
+    }
+
+    const items = await getCountListItemNames(warehouse, countFilter || { status: 'counted' });
+    res.json({ warehouse, ...setting, items, count: items.length });
+  } catch (error) {
+    console.error('Count list items fetch failed:', error);
+    res.status(500).json({ error: 'Unable to load count list items', details: error.message });
   }
 });
 

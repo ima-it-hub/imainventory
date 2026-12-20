@@ -62,7 +62,8 @@ const INVENTORY_ITEM_SELECT = `
       COALESCE(latest_count.last_showroom_qty, 0) AS last_showroom_qty,
       COALESCE(latest_count.last_depot_qty, 0) AS last_depot_qty,
       COALESCE(latest_count.last_delta_qty, 0) AS last_delta_qty,
-      COALESCE(latest_count.last_counted_employee, '') AS last_counted_employee
+      COALESCE(latest_count.last_counted_employee, '') AS last_counted_employee,
+      COALESCE(item_recount.recounted, FALSE) AS recounted
 `;
 
 const INVENTORY_COUNT_JOIN = `
@@ -85,6 +86,9 @@ const INVENTORY_COUNT_JOIN = `
     ORDER BY pc.created_at DESC, pc.id DESC
     LIMIT 1
   ) latest_count ON TRUE
+  LEFT JOIN item_recounts item_recount
+    ON item_recount.item_id = i.id
+   AND LOWER(TRIM(item_recount.warehouse_name)) = LOWER(TRIM(i.warehouse_name))
 `;
 
 function normalizeOdbcItem(row) {
@@ -444,6 +448,39 @@ async function getSystemQuantityForItem(itemId) {
   return rows.length ? Number(rows[0].system_qty) : 0;
 }
 
+async function getMismatchedItemNames(warehouseName) {
+  const trimmedWarehouse = String(warehouseName || '').trim();
+  if (!trimmedWarehouse) return [];
+
+  const sql = `
+    SELECT i.id, i.name, i.sku, i.warehouse_name, COALESCE(item_recount.recounted, FALSE) AS recounted
+    FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
+    WHERE TRIM(i.warehouse_name) = $1
+      AND i.current_quantity <> COALESCE(latest_count.last_counted_qty, 0)
+    ORDER BY i.name ASC;
+  `;
+
+  return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
+}
+
+async function getCountListItemNames(warehouseName, countFilter = null) {
+  const trimmedWarehouse = String(warehouseName || '').trim();
+  if (!trimmedWarehouse) return [];
+
+  const params = [trimmedWarehouse];
+  const sql = `
+    SELECT i.id, i.name, i.sku, i.warehouse_name, COALESCE(count_stats.counted_times, 0) AS counted_times
+    FROM inventory_items i
+    ${INVENTORY_COUNT_JOIN}
+    WHERE TRIM(i.warehouse_name) = $1
+      ${countFilterClause(countFilter, params)}
+    ORDER BY i.name ASC;
+  `;
+
+  return attachWarehouseSkuRows(await query(sql, params));
+}
+
 async function getWarehouseInventorySummary(warehouseName) {
   const trimmedWarehouse = String(warehouseName || '').trim();
   if (!trimmedWarehouse) {
@@ -506,6 +543,8 @@ module.exports = {
   getWarehouseLabelItems,
   getMismatchedItemsForWarehouse,
   getWarehouseInventorySummary,
+  getMismatchedItemNames,
+  getCountListItemNames,
   getItemById,
   getItemBySkuAndWarehouse,
   lookupInventoryItem,

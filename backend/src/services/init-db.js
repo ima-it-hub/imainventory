@@ -619,6 +619,30 @@ async function initializeDatabase() {
   await query('CREATE INDEX IF NOT EXISTS idx_inventory_items_sku ON inventory_items (sku);');
   await query('CREATE INDEX IF NOT EXISTS idx_inventory_items_warehouse_sku ON inventory_items (warehouse_name, sku);');
   await query(`
+    CREATE TABLE IF NOT EXISTS warehouse_recount_lists (
+      warehouse_name VARCHAR(255) PRIMARY KEY,
+      enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS warehouse_count_lists (
+      warehouse_name VARCHAR(255) PRIMARY KEY,
+      counted_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      uncounted_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMP DEFAULT NOW()
+    );
+  `);
+  await query(`
+    CREATE TABLE IF NOT EXISTS item_recounts (
+      item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
+      warehouse_name VARCHAR(255) NOT NULL,
+      recounted BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMP DEFAULT NOW(),
+      PRIMARY KEY (item_id, warehouse_name)
+    );
+  `);
+  await query(`
     UPDATE audit_history ah
     SET warehouse_name = TRIM(ii.warehouse_name)
     FROM inventory_items ii

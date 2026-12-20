@@ -17,8 +17,10 @@ import {
   FileUp,
   Flashlight,
   KeyRound,
+  ListChecks,
   ListFilter,
   Menu,
+  Check,
   PackageSearch,
   Printer,
   QrCode,
@@ -74,7 +76,7 @@ const DEFAULT_INVENTORY_COLUMN_WIDTHS = {
   diff: 80,
   counted: 90,
   employee: 130,
-  act: 56,
+  act: 72,
 }
 
 function loadInventoryColumnWidths() {
@@ -85,6 +87,7 @@ function loadInventoryColumnWidths() {
       const width = Number(saved?.[key])
       if (Number.isFinite(width)) widths[key] = Math.min(800, Math.max(48, Math.round(width)))
     }
+    widths.act = Math.max(widths.act, 72)
     return widths
   } catch {
     return { ...DEFAULT_INVENTORY_COLUMN_WIDTHS }
@@ -455,6 +458,16 @@ function App() {
   const [countFilterOpen, setCountFilterOpen] = useState(false)
   const [countStatus, setCountStatus] = useState('')
   const [countedTimesInput, setCountedTimesInput] = useState('')
+  const [recountListEnabled, setRecountListEnabled] = useState(false)
+  const [recountListOpen, setRecountListOpen] = useState(false)
+  const [recountItems, setRecountItems] = useState([])
+  const [recountItemsLoading, setRecountItemsLoading] = useState(false)
+  const [countListCountedEnabled, setCountListCountedEnabled] = useState(false)
+  const [countListUncountedEnabled, setCountListUncountedEnabled] = useState(false)
+  const [countListOpen, setCountListOpen] = useState('')
+  const [countListTimes, setCountListTimes] = useState('')
+  const [countListItems, setCountListItems] = useState([])
+  const [countListLoading, setCountListLoading] = useState(false)
   const [inventorySummary, setInventorySummary] = useState({
     totalItems: 0,
     mismatchedItems: 0,
@@ -2159,6 +2172,170 @@ function App() {
     loadWarehouseInventorySummary(selectedWarehouse)
   }, [activeView, selectedWarehouse, itemFilter, countStatus, countedTimesInput])
 
+  async function loadRecountListSetting(warehouseName = selectedWarehouse) {
+    const warehouse = String(warehouseName || '').trim()
+    if (!warehouse) {
+      setRecountListEnabled(false)
+      return false
+    }
+
+    const response = await fetch(`${API_URL}/api/inventory/recount-list?warehouse=${encodeURIComponent(warehouse)}`)
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Unable to load the recount list setting')
+    setRecountListEnabled(Boolean(data.enabled))
+    return Boolean(data.enabled)
+  }
+
+  async function loadRecountItems(warehouseName = selectedWarehouse) {
+    const warehouse = String(activeWarehouseFor(currentUser, warehouseName) || '').trim()
+    if (!warehouse) {
+      setRecountItems([])
+      return
+    }
+
+    setRecountItemsLoading(true)
+    try {
+      const response = await fetch(`${API_URL}/api/inventory/recount-items?warehouse=${encodeURIComponent(warehouse)}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to load not matching items')
+      setRecountListEnabled(Boolean(data.enabled))
+      setRecountItems(data.items || [])
+      if (!data.enabled) setRecountListOpen(false)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setRecountItemsLoading(false)
+    }
+  }
+
+  async function toggleRecountList() {
+    const warehouse = String(selectedWarehouse || '').trim()
+    if (!warehouse || !isAdmin) return
+
+    const nextEnabled = !recountListEnabled
+    try {
+      const response = await fetch(`${API_URL}/api/inventory/recount-list`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${currentUser?.sessionToken || ''}`,
+        },
+        body: JSON.stringify({ warehouse, enabled: nextEnabled }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to update the recount list')
+      setRecountListEnabled(Boolean(data.enabled))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function markItemRecounted(item, recounted) {
+    const warehouse = String(item?.warehouse_name || activeWarehouseFor(currentUser, selectedWarehouse) || '').trim()
+    if (!item?.id || !warehouse) return
+
+    const response = await fetch(`${API_URL}/api/inventory/recount-mark`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ itemId: item.id, warehouse, recounted }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Unable to update the recount mark')
+
+    setRecountItems((current) => current.map((entry) => (
+      entry.id === item.id ? { ...entry, recounted } : entry
+    )))
+    setItems((current) => current.map((entry) => (
+      entry.id === item.id ? { ...entry, recounted } : entry
+    )))
+  }
+
+  async function openRecountItem(item) {
+    try {
+      const response = await fetch(`${API_URL}/api/items/${item.id}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to open this item')
+      applyQrScannedItem(data)
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  async function loadCountListSetting(warehouseName = selectedWarehouse) {
+    const warehouse = String(warehouseName || '').trim()
+    if (!warehouse) {
+      setCountListCountedEnabled(false)
+      setCountListUncountedEnabled(false)
+      return
+    }
+
+    const response = await fetch(`${API_URL}/api/inventory/count-list?warehouse=${encodeURIComponent(warehouse)}`)
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || 'Unable to load the count list setting')
+    setCountListCountedEnabled(Boolean(data.countedEnabled))
+    setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
+  }
+
+  async function loadCountListItems(mode = countListOpen, times = countListTimes) {
+    const warehouse = String(activeWarehouseFor(currentUser, selectedWarehouse) || '').trim()
+    if (!warehouse || !mode) {
+      setCountListItems([])
+      return
+    }
+
+    setCountListLoading(true)
+    try {
+      const params = new URLSearchParams({ warehouse })
+      if (mode === 'counted' && String(times).trim() !== '') params.set('countedTimes', String(times).trim())
+      else params.set('countStatus', mode)
+      const response = await fetch(`${API_URL}/api/inventory/count-items?${params.toString()}`)
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to load count list items')
+      setCountListCountedEnabled(Boolean(data.countedEnabled))
+      setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
+      setCountListItems(data.items || [])
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setCountListLoading(false)
+    }
+  }
+
+  async function toggleCountList(kind) {
+    const warehouse = String(selectedWarehouse || '').trim()
+    if (!warehouse || !isAdmin) return
+
+    const nextCounted = kind === 'counted' ? !countListCountedEnabled : countListCountedEnabled
+    const nextUncounted = kind === 'uncounted' ? !countListUncountedEnabled : countListUncountedEnabled
+    try {
+      const response = await fetch(`${API_URL}/api/inventory/count-list`, {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${currentUser?.sessionToken || ''}`,
+        },
+        body: JSON.stringify({
+          warehouse,
+          countedEnabled: nextCounted,
+          uncountedEnabled: nextUncounted,
+        }),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Unable to update the count lists')
+      setCountListCountedEnabled(Boolean(data.countedEnabled))
+      setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
+  useEffect(() => {
+    if ((activeView !== 'inventory' && activeView !== 'qr-scan') || !selectedWarehouse) return
+    const warehouse = activeWarehouseFor(currentUser, selectedWarehouse)
+    loadRecountListSetting(warehouse).catch((err) => setError(err.message))
+    loadCountListSetting(warehouse).catch((err) => setError(err.message))
+  }, [activeView, selectedWarehouse, currentUser])
+
   async function loadUsers() {
     try {
       const response = await fetch(`${API_URL}/api/users`)
@@ -2863,11 +3040,24 @@ function App() {
         setQrScanDepotQty(String(data.depot_qty ?? depotQuantity))
       }
       setResult(data)
+      if (activeView === 'qr-scan' && recountListEnabled) {
+        try {
+          await markItemRecounted(item, true)
+        } catch (markError) {
+          setError(markError.message)
+        }
+      }
       const countedWarehouse = String(item.warehouse_name || '').trim().toLowerCase()
       const listWarehouse = String(selectedWarehouse || assignedWarehouseFor(currentUser) || '').trim().toLowerCase()
       if (activeView === 'inventory' && (!countedWarehouse || countedWarehouse === listWarehouse)) {
       await searchItems('')
         await loadWarehouseInventorySummary(selectedWarehouse || item.warehouse_name)
+      }
+      if (activeView === 'qr-scan' && recountListEnabled) {
+        await loadRecountItems(selectedWarehouse)
+      }
+      if (activeView === 'qr-scan' && countListOpen) {
+        await loadCountListItems(countListOpen, countListTimes)
       }
       setAuditHistoryRevision((current) => current + 1)
       if (data.status === 'MATCH') {
@@ -3278,6 +3468,168 @@ function App() {
                     <Flashlight className="h-4 w-4" />
                     {qrScanFlashOn ? 'Flashlight on' : 'Flashlight'}
                   </button>
+                  {recountListEnabled ? (
+                    <div className="space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextOpen = !recountListOpen
+                          setRecountListOpen(nextOpen)
+                          if (nextOpen) loadRecountItems()
+                        }}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-800 hover:bg-amber-100"
+                      >
+                        <AlertTriangle className="h-4 w-4" />
+                        Not matching items
+                      </button>
+                      {recountListOpen ? (
+                        <div className="max-h-80 overflow-auto rounded-xl border border-slate-200 bg-white">
+                          <table className="w-full text-left text-sm">
+                            <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
+                              <tr>
+                                <th className="w-12 px-3 py-2 font-semibold">Done</th>
+                                <th className="px-3 py-2 font-semibold">Item</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {recountItemsLoading ? (
+                                <tr>
+                                  <td colSpan="2" className="px-3 py-4 text-slate-500">Loading not matching items...</td>
+                                </tr>
+                              ) : recountItems.length ? recountItems.map((item) => (
+                                <tr key={item.id} className="border-t border-slate-100">
+                                  <td className="px-3 py-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={Boolean(item.recounted)}
+                                      onChange={(event) => {
+                                        markItemRecounted(item, event.target.checked).catch((err) => setError(err.message))
+                                      }}
+                                      aria-label={`Mark ${item.name} as recounted`}
+                                      className="h-4 w-4 accent-emerald-600"
+                                    />
+                                  </td>
+                                  <td className="px-3 py-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => openRecountItem(item)}
+                                      className="text-left font-semibold text-slate-900 hover:text-sky-700"
+                                    >
+                                      {item.name}
+                                    </button>
+                                  </td>
+                                </tr>
+                              )) : (
+                                <tr>
+                                  <td colSpan="2" className="px-3 py-4 text-slate-500">No not matching items in this warehouse.</td>
+                                </tr>
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {countListUncountedEnabled || countListCountedEnabled ? (
+                    <div className="space-y-3">
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {countListUncountedEnabled ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOpen = countListOpen === 'uncounted' ? '' : 'uncounted'
+                              setCountListOpen(nextOpen)
+                              setCountListTimes('')
+                              if (nextOpen) loadCountListItems('uncounted', '')
+                            }}
+                            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold ${
+                              countListOpen === 'uncounted'
+                                ? 'border-slate-700 bg-slate-800 text-white'
+                                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <CircleOff className="h-4 w-4" />
+                            Not counted
+                          </button>
+                        ) : null}
+                        {countListCountedEnabled ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOpen = countListOpen === 'counted' ? '' : 'counted'
+                              setCountListOpen(nextOpen)
+                              if (nextOpen) loadCountListItems('counted', countListTimes)
+                            }}
+                            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold ${
+                              countListOpen === 'counted'
+                                ? 'border-emerald-700 bg-emerald-600 text-white'
+                                : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                            }`}
+                          >
+                            <ListChecks className="h-4 w-4" />
+                            Counted
+                          </button>
+                        ) : null}
+                      </div>
+                      {countListOpen ? (
+                        <div className="space-y-2">
+                          {countListOpen === 'counted' ? (
+                            <label className="block text-sm font-medium text-slate-700">
+                              Counted times
+                              <input
+                                type="number"
+                                min="0"
+                                step="1"
+                                inputMode="numeric"
+                                value={countListTimes}
+                                onChange={(event) => {
+                                  const nextValue = event.target.value
+                                  if (nextValue === '' || /^\d+$/.test(nextValue)) {
+                                    setCountListTimes(nextValue)
+                                    loadCountListItems('counted', nextValue)
+                                  }
+                                }}
+                                placeholder="Example: 1"
+                                className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 outline-none focus:border-emerald-500"
+                              />
+                            </label>
+                          ) : null}
+                          <div className="max-h-80 overflow-auto rounded-xl border border-slate-200 bg-white">
+                            <table className="w-full text-left text-sm">
+                              <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
+                                <tr>
+                                  <th className="px-3 py-2 font-semibold">Item</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {countListLoading ? (
+                                  <tr>
+                                    <td className="px-3 py-4 text-slate-500">Loading items...</td>
+                                  </tr>
+                                ) : countListItems.length ? countListItems.map((item) => (
+                                  <tr key={item.id} className="border-t border-slate-100">
+                                    <td className="px-3 py-2">
+                                      <button
+                                        type="button"
+                                        onClick={() => openRecountItem(item)}
+                                        className="text-left font-semibold text-slate-900 hover:text-sky-700"
+                                      >
+                                        {item.name}
+                                      </button>
+                                    </td>
+                                  </tr>
+                                )) : (
+                                  <tr>
+                                    <td className="px-3 py-4 text-slate-500">No items match this count.</td>
+                                  </tr>
+                                )}
+                              </tbody>
+                            </table>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                   <p className="text-sm text-slate-500">Scan an item QR from any warehouse to enter its showroom and depot quantities.</p>
                 </section>
                 {qrScanPopupOpen && selectedItem ? (
@@ -3739,6 +4091,23 @@ function App() {
                   </div>
                   <div className="summary-card accent-amber summary-card-metric rounded-xl border border-slate-200 bg-white p-4 shadow-none">
                     <span className="summary-label">Not matching</span>
+                    {isAdmin ? (
+                      <button
+                        type="button"
+                        onClick={toggleRecountList}
+                        disabled={!selectedWarehouse}
+                        aria-pressed={recountListEnabled}
+                        title={recountListEnabled ? 'Recount list is visible on QR scan' : 'Allow recount list'}
+                        aria-label={recountListEnabled ? 'Recount list is visible on QR scan' : 'Allow recount list'}
+                        className={`absolute right-3 top-3 z-10 inline-flex h-9 w-9 items-center justify-center rounded-xl border disabled:cursor-not-allowed disabled:opacity-60 ${
+                          recountListEnabled
+                            ? 'border-amber-600 bg-amber-500 text-white hover:bg-amber-400'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        <ListChecks className="h-4 w-4" />
+                      </button>
+                    ) : null}
                     <div className="summary-metric-body">
                       <SummaryPercentRing
                         percent={inventorySummary.mismatchedPercent}
@@ -3751,6 +4120,40 @@ function App() {
                   </div>
                   <div className="summary-card accent-emerald summary-card-metric rounded-xl border border-slate-200 bg-white p-4 shadow-none">
                     <span className="summary-label">Counted</span>
+                    {isAdmin ? (
+                      <div className="absolute right-3 top-3 z-10 flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleCountList('uncounted')}
+                          disabled={!selectedWarehouse}
+                          aria-pressed={countListUncountedEnabled}
+                          title={countListUncountedEnabled ? 'Not counted list is visible on QR scan' : 'Allow not counted list'}
+                          aria-label={countListUncountedEnabled ? 'Not counted list is visible on QR scan' : 'Allow not counted list'}
+                          className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border disabled:cursor-not-allowed disabled:opacity-60 ${
+                            countListUncountedEnabled
+                              ? 'border-slate-700 bg-slate-800 text-white hover:bg-slate-700'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <CircleOff className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleCountList('counted')}
+                          disabled={!selectedWarehouse}
+                          aria-pressed={countListCountedEnabled}
+                          title={countListCountedEnabled ? 'Counted list is visible on QR scan' : 'Allow counted list'}
+                          aria-label={countListCountedEnabled ? 'Counted list is visible on QR scan' : 'Allow counted list'}
+                          className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border disabled:cursor-not-allowed disabled:opacity-60 ${
+                            countListCountedEnabled
+                              ? 'border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-500'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <ListChecks className="h-4 w-4" />
+                        </button>
+                      </div>
+                    ) : null}
                     <div className="summary-metric-body">
                       <SummaryPercentRing
                         percent={inventorySummary.countedPercent}
@@ -4068,19 +4471,26 @@ function App() {
                               <td className="px-2 py-1 text-left tabular-nums text-slate-700">{Number(item.counted_times ?? 0)}</td>
                               <td className="truncate px-2 py-1 text-slate-700" title={item.last_counted_employee || 'Not counted'}>{item.last_counted_employee || '—'}</td>
                               <td className="px-2 py-1 text-left">
-                              <button
-                                type="button"
-                                onClick={(event) => {
-                                  event.stopPropagation()
-                                  setSelectedItem(item)
-                                    handleReconcile(item, showroomValue, depotValue)
-                                }}
-                                disabled={loading || !authenticatedEmployeeId}
-                                  className="inline-flex h-8 w-8 items-center justify-center rounded-md text-sky-600 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
-                                title="Reconcile physical quantity"
-                              >
-                                <PackageSearch className="h-4 w-4" />
-                              </button>
+                                <div className="flex items-center gap-1">
+                                  {item.recounted ? (
+                                    <Check className="h-4 w-4 text-emerald-600" aria-label="Recounted" />
+                                  ) : (
+                                    <X className="h-4 w-4 text-rose-500" aria-label="Not recounted" />
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      setSelectedItem(item)
+                                      handleReconcile(item, showroomValue, depotValue)
+                                    }}
+                                    disabled={loading || !authenticatedEmployeeId}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-md text-sky-600 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
+                                    title="Reconcile physical quantity"
+                                  >
+                                    <PackageSearch className="h-4 w-4" />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           )

@@ -634,6 +634,10 @@ async function initializeDatabase() {
     );
   `);
   await query(`
+    ALTER TABLE warehouse_count_lists
+    ADD COLUMN IF NOT EXISTS employee_uncounted_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+  `);
+  await query(`
     CREATE TABLE IF NOT EXISTS item_recounts (
       item_id INTEGER NOT NULL REFERENCES inventory_items(id) ON DELETE CASCADE,
       warehouse_name VARCHAR(255) NOT NULL,

@@ -493,21 +493,36 @@ async function getMismatchedItemNames(warehouseName) {
   return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));
 }
 
-async function getCountListItemNames(warehouseName, countFilter = null) {
+async function getCountListItemNames(warehouseName, countFilter = null, employeeId = '') {
   const trimmedWarehouse = String(warehouseName || '').trim();
   if (!trimmedWarehouse) return [];
 
   const params = [trimmedWarehouse];
-  const positiveQuantityClause = countFilter?.status === 'uncounted'
+  const employeeUncounted = countFilter?.status === 'employeeUncounted';
+  const positiveQuantityClause = countFilter?.status === 'uncounted' || employeeUncounted
     ? 'AND i.current_quantity > 0'
     : '';
+  let employeeClause = '';
+  if (employeeUncounted) {
+    params.push(String(employeeId || '').trim());
+    employeeClause = `
+      AND NOT EXISTS (
+        SELECT 1
+        FROM physical_counts pc
+        WHERE pc.item_id = i.id
+          AND TRIM(COALESCE(pc.warehouse_name, '')) = TRIM(COALESCE(i.warehouse_name, ''))
+          AND LOWER(TRIM(COALESCE(pc.employee_id, ''))) = LOWER(TRIM($${params.length}))
+      )
+    `;
+  }
   const sql = `
     SELECT i.id, i.name, i.sku, i.warehouse_name, i.current_quantity AS system_qty, COALESCE(count_stats.counted_times, 0) AS counted_times
     FROM inventory_items i
     ${INVENTORY_COUNT_JOIN}
     WHERE TRIM(i.warehouse_name) = $1
-      ${countFilterClause(countFilter, params)}
+      ${employeeUncounted ? '' : countFilterClause(countFilter, params)}
       ${positiveQuantityClause}
+      ${employeeClause}
     ORDER BY i.name ASC;
   `;
 

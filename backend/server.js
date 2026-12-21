@@ -408,7 +408,7 @@ app.get('/api/inventory/recount-items', async (req, res) => {
 
 async function readCountListSetting(warehouse) {
   const rows = await query(
-    `SELECT counted_enabled, uncounted_enabled
+    `SELECT counted_enabled, uncounted_enabled, employee_uncounted_enabled
      FROM warehouse_count_lists
      WHERE LOWER(TRIM(warehouse_name)) = LOWER(TRIM($1))
      LIMIT 1;`,
@@ -417,6 +417,7 @@ async function readCountListSetting(warehouse) {
   return {
     countedEnabled: Boolean(rows[0]?.counted_enabled),
     uncountedEnabled: Boolean(rows[0]?.uncounted_enabled),
+    employeeUncountedEnabled: Boolean(rows[0]?.employee_uncounted_enabled),
   };
 }
 
@@ -450,17 +451,21 @@ app.put('/api/inventory/count-list', async (req, res) => {
     const current = await readCountListSetting(warehouse);
     const countedEnabled = req.body?.countedEnabled === undefined ? current.countedEnabled : Boolean(req.body.countedEnabled);
     const uncountedEnabled = req.body?.uncountedEnabled === undefined ? current.uncountedEnabled : Boolean(req.body.uncountedEnabled);
+    const employeeUncountedEnabled = req.body?.employeeUncountedEnabled === undefined
+      ? current.employeeUncountedEnabled
+      : Boolean(req.body.employeeUncountedEnabled);
 
     await query(`
-      INSERT INTO warehouse_count_lists (warehouse_name, counted_enabled, uncounted_enabled, updated_at)
-      VALUES ($1, $2, $3, NOW())
+      INSERT INTO warehouse_count_lists (warehouse_name, counted_enabled, uncounted_enabled, employee_uncounted_enabled, updated_at)
+      VALUES ($1, $2, $3, $4, NOW())
       ON CONFLICT (warehouse_name)
       DO UPDATE SET
         counted_enabled = EXCLUDED.counted_enabled,
         uncounted_enabled = EXCLUDED.uncounted_enabled,
+        employee_uncounted_enabled = EXCLUDED.employee_uncounted_enabled,
         updated_at = NOW();
-    `, [warehouse, countedEnabled, uncountedEnabled]);
-    res.json({ warehouse, countedEnabled, uncountedEnabled });
+    `, [warehouse, countedEnabled, uncountedEnabled, employeeUncountedEnabled]);
+    res.json({ warehouse, countedEnabled, uncountedEnabled, employeeUncountedEnabled });
   } catch (error) {
     console.error('Count list setting update failed:', error);
     res.status(500).json({ error: 'Unable to update the count list setting', details: error.message });
@@ -475,14 +480,23 @@ app.get('/api/inventory/count-items', async (req, res) => {
     }
 
     const setting = await readCountListSetting(warehouse);
-    const countFilter = parseCountFilter(req.query);
+    const wantsEmployeeUncounted = String(req.query.countStatus || '').trim() === 'employeeUncounted';
+    const employeeId = String(req.query.employeeId || '').trim();
+    if (wantsEmployeeUncounted && !employeeId) {
+      return res.status(400).json({ error: 'An employee is required.' });
+    }
+    const countFilter = wantsEmployeeUncounted ? { status: 'employeeUncounted' } : parseCountFilter(req.query);
     const wantsUncounted = countFilter?.status === 'uncounted' || countFilter?.times === 0;
-    const allowed = wantsUncounted ? setting.uncountedEnabled : setting.countedEnabled;
+    const allowed = wantsEmployeeUncounted
+      ? setting.employeeUncountedEnabled
+      : wantsUncounted
+        ? setting.uncountedEnabled
+        : setting.countedEnabled;
     if (!allowed) {
       return res.json({ warehouse, ...setting, items: [], count: 0 });
     }
 
-    const items = await getCountListItemNames(warehouse, countFilter || { status: 'counted' });
+    const items = await getCountListItemNames(warehouse, countFilter || { status: 'counted' }, employeeId);
     res.json({ warehouse, ...setting, items, count: items.length });
   } catch (error) {
     console.error('Count list items fetch failed:', error);

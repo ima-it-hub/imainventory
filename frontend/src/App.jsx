@@ -464,6 +464,7 @@ function App() {
   const [recountItemsLoading, setRecountItemsLoading] = useState(false)
   const [countListCountedEnabled, setCountListCountedEnabled] = useState(false)
   const [countListUncountedEnabled, setCountListUncountedEnabled] = useState(false)
+  const [countListEmployeeUncountedEnabled, setCountListEmployeeUncountedEnabled] = useState(false)
   const [countListOpen, setCountListOpen] = useState('')
   const [countListTimes, setCountListTimes] = useState('')
   const [countListItems, setCountListItems] = useState([])
@@ -2266,6 +2267,7 @@ function App() {
     if (!warehouse) {
       setCountListCountedEnabled(false)
       setCountListUncountedEnabled(false)
+      setCountListEmployeeUncountedEnabled(false)
       return
     }
 
@@ -2274,6 +2276,7 @@ function App() {
     if (!response.ok) throw new Error(data.error || 'Unable to load the count list setting')
     setCountListCountedEnabled(Boolean(data.countedEnabled))
     setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
+    setCountListEmployeeUncountedEnabled(Boolean(data.employeeUncountedEnabled))
   }
 
   async function loadCountListItems(mode = countListOpen, times = countListTimes) {
@@ -2282,24 +2285,31 @@ function App() {
       setCountListItems([])
       return
     }
+    if (mode === 'employeeUncounted' && !authenticatedEmployeeId) {
+      setCountListItems([])
+      setError('Your employee account is required to load this list')
+      return
+    }
 
     setCountListLoading(true)
     try {
       const params = new URLSearchParams({ warehouse })
       if (mode === 'counted' && String(times).trim() !== '') params.set('countedTimes', String(times).trim())
       else params.set('countStatus', mode)
+      if (mode === 'employeeUncounted') params.set('employeeId', authenticatedEmployeeId)
       const response = await fetch(`${API_URL}/api/inventory/count-items?${params.toString()}`)
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Unable to load count list items')
       setCountListCountedEnabled(Boolean(data.countedEnabled))
       setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
+      setCountListEmployeeUncountedEnabled(Boolean(data.employeeUncountedEnabled))
       let nextItems = data.items || []
-      if (mode === 'uncounted' && nextItems.some((item) => item.system_qty == null && item.current_quantity == null)) {
+      if ((mode === 'uncounted' || mode === 'employeeUncounted') && nextItems.some((item) => item.system_qty == null && item.current_quantity == null)) {
         const searchParams = new URLSearchParams({
           warehouse,
-          countStatus: 'uncounted',
           limit: '20000',
         })
+        if (mode === 'uncounted') searchParams.set('countStatus', 'uncounted')
         const searchResponse = await fetch(`${API_URL}/api/items/search?${searchParams.toString()}`)
         const searchData = await searchResponse.json()
         if (searchResponse.ok) {
@@ -2310,7 +2320,7 @@ function App() {
           }))
         }
       }
-      if (mode === 'uncounted') {
+      if (mode === 'uncounted' || mode === 'employeeUncounted') {
         nextItems = nextItems.filter((item) => Number(item.system_qty ?? item.current_quantity ?? 0) > 0)
       }
       setCountListItems(nextItems)
@@ -2327,6 +2337,7 @@ function App() {
 
     const nextCounted = kind === 'counted' ? !countListCountedEnabled : countListCountedEnabled
     const nextUncounted = kind === 'uncounted' ? !countListUncountedEnabled : countListUncountedEnabled
+    const nextEmployeeUncounted = kind === 'employeeUncounted' ? !countListEmployeeUncountedEnabled : countListEmployeeUncountedEnabled
     try {
       const response = await fetch(`${API_URL}/api/inventory/count-list`, {
         method: 'PUT',
@@ -2338,12 +2349,14 @@ function App() {
           warehouse,
           countedEnabled: nextCounted,
           uncountedEnabled: nextUncounted,
+          employeeUncountedEnabled: nextEmployeeUncounted,
         }),
       })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Unable to update the count lists')
       setCountListCountedEnabled(Boolean(data.countedEnabled))
       setCountListUncountedEnabled(Boolean(data.uncountedEnabled))
+      setCountListEmployeeUncountedEnabled(Boolean(data.employeeUncountedEnabled))
     } catch (err) {
       setError(err.message)
     }
@@ -3550,7 +3563,7 @@ function App() {
                       ) : null}
                     </div>
                   ) : null}
-                  {countListUncountedEnabled || countListCountedEnabled ? (
+                  {countListUncountedEnabled || countListCountedEnabled || countListEmployeeUncountedEnabled ? (
                     <div className="space-y-3">
                       <div className="grid gap-2 sm:grid-cols-2">
                         {countListUncountedEnabled ? (
@@ -3590,6 +3603,25 @@ function App() {
                             Counted
                           </button>
                         ) : null}
+                        {countListEmployeeUncountedEnabled ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextOpen = countListOpen === 'employeeUncounted' ? '' : 'employeeUncounted'
+                              setCountListOpen(nextOpen)
+                              setCountListTimes('')
+                              if (nextOpen) loadCountListItems('employeeUncounted', '')
+                            }}
+                            className={`inline-flex items-center justify-center gap-2 rounded-xl border px-4 py-3 text-sm font-semibold ${
+                              countListOpen === 'employeeUncounted'
+                                ? 'border-sky-700 bg-sky-600 text-white'
+                                : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'
+                            }`}
+                          >
+                            <UserRound className="h-4 w-4" />
+                            Not counted by me
+                          </button>
+                        ) : null}
                       </div>
                       {countListOpen ? (
                         <div className="space-y-2">
@@ -3619,7 +3651,7 @@ function App() {
                               <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
                                 <tr>
                                   <th className="px-3 py-2 font-semibold">Item</th>
-                                  {countListOpen === 'uncounted' ? (
+                                  {countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? (
                                     <th className="px-3 py-2 text-right font-semibold">System qty</th>
                                   ) : null}
                                 </tr>
@@ -3627,7 +3659,7 @@ function App() {
                               <tbody>
                                 {countListLoading ? (
                                   <tr>
-                                    <td colSpan={countListOpen === 'uncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">Loading items...</td>
+                                    <td colSpan={countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">Loading items...</td>
                                   </tr>
                                 ) : countListItems.length ? countListItems.map((item) => (
                                   <tr key={item.id} className="border-t border-slate-100">
@@ -3640,7 +3672,7 @@ function App() {
                                         {item.name}
                                       </button>
                                     </td>
-                                    {countListOpen === 'uncounted' ? (
+                                    {countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? (
                                       <td className="px-3 py-2 text-right tabular-nums text-slate-700">
                                         {Number(item.system_qty ?? item.current_quantity ?? 0)}
                                       </td>
@@ -3648,7 +3680,7 @@ function App() {
                                   </tr>
                                 )) : (
                                   <tr>
-                                    <td colSpan={countListOpen === 'uncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">No items match this count.</td>
+                                    <td colSpan={countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">No items match this count.</td>
                                   </tr>
                                 )}
                               </tbody>
@@ -4164,6 +4196,21 @@ function App() {
                           }`}
                         >
                           <CircleOff className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleCountList('employeeUncounted')}
+                          disabled={!selectedWarehouse}
+                          aria-pressed={countListEmployeeUncountedEnabled}
+                          title={countListEmployeeUncountedEnabled ? 'Not counted by me list is visible on QR scan' : 'Allow not counted by me list'}
+                          aria-label={countListEmployeeUncountedEnabled ? 'Not counted by me list is visible on QR scan' : 'Allow not counted by me list'}
+                          className={`inline-flex h-9 w-9 items-center justify-center rounded-xl border disabled:cursor-not-allowed disabled:opacity-60 ${
+                            countListEmployeeUncountedEnabled
+                              ? 'border-sky-600 bg-sky-600 text-white hover:bg-sky-500'
+                              : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                          }`}
+                        >
+                          <UserRound className="h-4 w-4" />
                         </button>
                         <button
                           type="button"

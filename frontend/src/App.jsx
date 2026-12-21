@@ -2310,6 +2310,9 @@ function App() {
           }))
         }
       }
+      if (mode === 'uncounted') {
+        nextItems = nextItems.filter((item) => Number(item.system_qty ?? item.current_quantity ?? 0) > 0)
+      }
       setCountListItems(nextItems)
     } catch (err) {
       setError(err.message)

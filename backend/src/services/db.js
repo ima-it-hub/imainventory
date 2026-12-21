@@ -469,12 +469,16 @@ async function getCountListItemNames(warehouseName, countFilter = null) {
   if (!trimmedWarehouse) return [];
 
   const params = [trimmedWarehouse];
+  const positiveQuantityClause = countFilter?.status === 'uncounted'
+    ? 'AND i.current_quantity > 0'
+    : '';
   const sql = `
     SELECT i.id, i.name, i.sku, i.warehouse_name, i.current_quantity AS system_qty, COALESCE(count_stats.counted_times, 0) AS counted_times
     FROM inventory_items i
     ${INVENTORY_COUNT_JOIN}
     WHERE TRIM(i.warehouse_name) = $1
       ${countFilterClause(countFilter, params)}
+      ${positiveQuantityClause}
     ORDER BY i.name ASC;
   `;
 

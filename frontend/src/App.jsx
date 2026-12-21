@@ -3651,7 +3651,7 @@ function App() {
                               <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
                                 <tr>
                                   <th className="px-3 py-2 font-semibold">Item</th>
-                                  {countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? (
+                                  {countListOpen === 'uncounted' ? (
                                     <th className="px-3 py-2 text-right font-semibold">System qty</th>
                                   ) : null}
                                 </tr>
@@ -3659,7 +3659,7 @@ function App() {
                               <tbody>
                                 {countListLoading ? (
                                   <tr>
-                                    <td colSpan={countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">Loading items...</td>
+                                    <td colSpan={countListOpen === 'uncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">Loading items...</td>
                                   </tr>
                                 ) : countListItems.length ? countListItems.map((item) => (
                                   <tr key={item.id} className="border-t border-slate-100">
@@ -3672,7 +3672,7 @@ function App() {
                                         {item.name}
                                       </button>
                                     </td>
-                                    {countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? (
+                                    {countListOpen === 'uncounted' ? (
                                       <td className="px-3 py-2 text-right tabular-nums text-slate-700">
                                         {Number(item.system_qty ?? item.current_quantity ?? 0)}
                                       </td>
@@ -3680,7 +3680,7 @@ function App() {
                                   </tr>
                                 )) : (
                                   <tr>
-                                    <td colSpan={countListOpen === 'uncounted' || countListOpen === 'employeeUncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">No items match this count.</td>
+                                    <td colSpan={countListOpen === 'uncounted' ? 2 : 1} className="px-3 py-4 text-slate-500">No items match this count.</td>
                                   </tr>
                                 )}
                               </tbody>

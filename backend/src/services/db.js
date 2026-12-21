@@ -256,9 +256,45 @@ function countFilterClause(countFilter, params) {
   return '';
 }
 
+function itemSearchClause(queryText, params) {
+  const rawQuery = String(queryText || '').trim();
+  if (!rawQuery) return 'TRUE';
+
+  params.push(`%${rawQuery}%`);
+  const rawParam = `$${params.length}`;
+  const rawClause = `(
+      i.sku ILIKE ${rawParam}
+      OR i.barcode ILIKE ${rawParam}
+      OR i.name ILIKE ${rawParam}
+      OR i.source_item_oid::text ILIKE ${rawParam}
+      OR CAST(i.id AS TEXT) ILIKE ${rawParam}
+      OR CONCAT(i.sku, '-', (${WAREHOUSE_CODE_SQL})) ILIKE ${rawParam}
+    )`;
+
+  const tokens = rawQuery.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  if (!tokens.length) return rawClause;
+
+  const normalizedField = (expression) => `(' ' || regexp_replace(lower(COALESCE(${expression}, '')), '[^a-z0-9]+', ' ', 'g') || ' ')`;
+  const fields = [
+    normalizedField('i.name'),
+    normalizedField('i.sku'),
+    normalizedField('i.barcode'),
+    normalizedField('i.source_item_oid::text'),
+    normalizedField('CAST(i.id AS TEXT)'),
+    normalizedField(`CONCAT(i.sku, '-', (${WAREHOUSE_CODE_SQL}))`),
+  ];
+  const tokenClauses = tokens.map((token) => {
+    params.push(`% ${token}%`);
+    const tokenParam = `$${params.length}`;
+    return `(${fields.map((field) => `${field} LIKE ${tokenParam}`).join(' OR ')})`;
+  });
+
+  return `(${rawClause} OR (${tokenClauses.join(' AND ')}))`;
+}
+
 async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = false, limit = 30, offset = 0, countFilter = null) {
-  const q = `%${String(queryText).trim()}%`;
-  const params = [q];
+  const params = [];
+  const searchClause = itemSearchClause(queryText, params);
   let warehouseClause = '';
   const mismatchClause = mismatchOnly
     ? `AND i.current_quantity <> COALESCE((
@@ -272,8 +308,8 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
 
   if (warehouseName && String(warehouseName).trim()) {
     const trimmedWarehouse = String(warehouseName).trim();
-    warehouseClause = 'AND LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($2))';
     params.push(trimmedWarehouse);
+    warehouseClause = `AND LOWER(TRIM(i.warehouse_name)) = LOWER(TRIM($${params.length}))`;
   }
 
   const countClause = countFilterClause(countFilter, params);
@@ -285,14 +321,7 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
       ${INVENTORY_ITEM_SELECT}
     FROM inventory_items i
     ${INVENTORY_COUNT_JOIN}
-    WHERE (
-      i.sku ILIKE $1
-      OR i.barcode ILIKE $1
-      OR i.name ILIKE $1
-      OR i.source_item_oid::text ILIKE $1
-      OR CAST(i.id AS TEXT) ILIKE $1
-      OR CONCAT(i.sku, '-', (${WAREHOUSE_CODE_SQL})) ILIKE $1
-    )
+    WHERE ${searchClause}
     ${warehouseClause}
       ${mismatchClause}
       ${countClause}

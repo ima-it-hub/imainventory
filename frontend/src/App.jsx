@@ -3522,14 +3522,17 @@ function App() {
                               <tr>
                                 <th className="w-12 px-3 py-2 font-semibold">Done</th>
                                 <th className="px-3 py-2 font-semibold">Item</th>
+                                <th className="px-3 py-2 text-right font-semibold">Diff</th>
                               </tr>
                             </thead>
                             <tbody>
                               {recountItemsLoading ? (
                                 <tr>
-                                  <td colSpan="2" className="px-3 py-4 text-slate-500">Loading not matching items...</td>
+                                  <td colSpan="3" className="px-3 py-4 text-slate-500">Loading not matching items...</td>
                                 </tr>
-                              ) : recountItems.length ? recountItems.map((item) => (
+                              ) : recountItems.length ? recountItems.map((item) => {
+                                const diff = Number(item.difference_quantity ?? (Number(item.last_counted_qty ?? 0) - Number(item.system_qty ?? item.current_quantity ?? 0)))
+                                return (
                                 <tr key={item.id} className="border-t border-slate-100">
                                   <td className="px-3 py-2">
                                     <input
@@ -3551,10 +3554,14 @@ function App() {
                                       {item.name}
                                     </button>
                                   </td>
+                                  <td className="px-3 py-2 text-right tabular-nums font-semibold text-red-600">
+                                    {diff !== 0 ? `${diff > 0 ? '+' : '-'}${Math.abs(diff)}` : '0'}
+                                  </td>
                                 </tr>
-                              )) : (
+                                )
+                              }) : (
                                 <tr>
-                                  <td colSpan="2" className="px-3 py-4 text-slate-500">No not matching items in this warehouse.</td>
+                                  <td colSpan="3" className="px-3 py-4 text-slate-500">No not matching items in this warehouse.</td>
                                 </tr>
                               )}
                             </tbody>

@@ -482,7 +482,15 @@ async function getMismatchedItemNames(warehouseName) {
   if (!trimmedWarehouse) return [];
 
   const sql = `
-    SELECT i.id, i.name, i.sku, i.warehouse_name, COALESCE(item_recount.recounted, FALSE) AS recounted
+    SELECT
+      i.id,
+      i.name,
+      i.sku,
+      i.warehouse_name,
+      i.current_quantity AS system_qty,
+      COALESCE(latest_count.last_counted_qty, 0) AS last_counted_qty,
+      COALESCE(latest_count.last_counted_qty, 0) - i.current_quantity AS difference_quantity,
+      COALESCE(item_recount.recounted, FALSE) AS recounted
     FROM inventory_items i
     ${INVENTORY_COUNT_JOIN}
     WHERE TRIM(i.warehouse_name) = $1

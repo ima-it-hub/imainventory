@@ -2212,7 +2212,7 @@ function App() {
       setRecountItems([...(data.items || [])].sort((left, right) => {
         const leftDiff = Number(left.difference_quantity ?? (Number(left.last_counted_qty ?? 0) - Number(left.system_qty ?? 0)))
         const rightDiff = Number(right.difference_quantity ?? (Number(right.last_counted_qty ?? 0) - Number(right.system_qty ?? 0)))
-        return rightDiff - leftDiff || String(left.name || '').localeCompare(String(right.name || ''))
+        return Math.abs(rightDiff) - Math.abs(leftDiff) || String(left.name || '').localeCompare(String(right.name || ''))
       }))
       if (!data.enabled) setRecountListOpen(false)
     } catch (err) {

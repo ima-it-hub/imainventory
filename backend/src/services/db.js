@@ -325,7 +325,9 @@ async function getItemBySearch(queryText, warehouseName = null, mismatchOnly = f
     ${warehouseClause}
       ${mismatchClause}
       ${countClause}
-    ORDER BY i.name ASC
+    ORDER BY ${mismatchOnly
+      ? 'ABS(COALESCE(latest_count.last_counted_qty, 0) - i.current_quantity) DESC, i.name ASC'
+      : 'i.name ASC'}
     LIMIT ${safeLimit}
     OFFSET ${safeOffset};
   `;
@@ -383,7 +385,9 @@ async function getMismatchedItemsForWarehouse(warehouseName, mismatchOnly = true
     WHERE TRIM(i.warehouse_name) = $1
       ${mismatchClause}
       ${countFilterClause(countFilter, params)}
-    ORDER BY i.name ASC;
+    ORDER BY ${mismatchOnly
+      ? 'ABS(COALESCE(latest_count.last_counted_qty, 0) - i.current_quantity) DESC, i.name ASC'
+      : 'i.name ASC'};
   `;
 
   return attachWarehouseSkuRows(await query(sql, params));

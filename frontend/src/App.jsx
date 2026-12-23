@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -597,6 +597,9 @@ function App() {
   const qrLookupBusyRef = useRef(false)
   const qrScanHoldRef = useRef(false)
   const qrLastScanRef = useRef({ text: '', at: 0 })
+  const recountListScrollRef = useRef(null)
+  const recountListScrollTopRef = useRef(0)
+  const recountListScrollLockRef = useRef(false)
   selectedWarehouseRef.current = selectedWarehouse
   warehousesRef.current = warehouses
   currentUserRef.current = currentUser
@@ -606,6 +609,9 @@ function App() {
   loadingMoreItemsRef.current = loadingMoreItems
 
   function closeQrScanPopup() {
+    if (recountListScrollRef.current) {
+      recountListScrollTopRef.current = recountListScrollRef.current.scrollTop
+    }
     qrScanPopupOpenRef.current = false
     qrScanHoldRef.current = false
     setQrScanPopupOpen(false)
@@ -2194,13 +2200,20 @@ function App() {
       return
     }
 
-    setRecountItemsLoading(true)
+    if (recountListScrollRef.current) {
+      recountListScrollTopRef.current = recountListScrollRef.current.scrollTop
+    }
+    if (!recountItems.length) setRecountItemsLoading(true)
     try {
       const response = await fetch(`${API_URL}/api/inventory/recount-items?warehouse=${encodeURIComponent(warehouse)}`)
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Unable to load not matching items')
       setRecountListEnabled(Boolean(data.enabled))
-      setRecountItems(data.items || [])
+      setRecountItems([...(data.items || [])].sort((left, right) => {
+        const leftDiff = Number(left.difference_quantity ?? (Number(left.last_counted_qty ?? 0) - Number(left.system_qty ?? 0)))
+        const rightDiff = Number(right.difference_quantity ?? (Number(right.last_counted_qty ?? 0) - Number(right.system_qty ?? 0)))
+        return rightDiff - leftDiff || String(left.name || '').localeCompare(String(right.name || ''))
+      }))
       if (!data.enabled) setRecountListOpen(false)
     } catch (err) {
       setError(err.message)
@@ -2251,7 +2264,20 @@ function App() {
     )))
   }
 
+  useLayoutEffect(() => {
+    const node = recountListScrollRef.current
+    if (!node || !recountListOpen) return
+    recountListScrollLockRef.current = true
+    node.scrollTop = recountListScrollTopRef.current
+    requestAnimationFrame(() => {
+      recountListScrollLockRef.current = false
+    })
+  }, [recountItems, recountItemsLoading, recountListOpen, qrScanPopupOpen])
+
   async function openRecountItem(item) {
+    if (recountListScrollRef.current) {
+      recountListScrollTopRef.current = recountListScrollRef.current.scrollTop
+    }
     try {
       const response = await fetch(`${API_URL}/api/items/${item.id}`)
       const data = await response.json()
@@ -3516,7 +3542,14 @@ function App() {
                         Not matching items
                       </button>
                       {recountListOpen ? (
-                        <div className="max-h-80 overflow-auto rounded-xl border border-slate-200 bg-white">
+                        <div
+                          ref={recountListScrollRef}
+                          onScroll={(event) => {
+                            if (recountListScrollLockRef.current) return
+                            recountListScrollTopRef.current = event.currentTarget.scrollTop
+                          }}
+                          className="max-h-80 overflow-auto rounded-xl border border-slate-200 bg-white"
+                        >
                           <table className="w-full text-left text-sm">
                             <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
                               <tr>

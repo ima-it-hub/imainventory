@@ -495,7 +495,7 @@ async function getMismatchedItemNames(warehouseName) {
     ${INVENTORY_COUNT_JOIN}
     WHERE TRIM(i.warehouse_name) = $1
       AND i.current_quantity <> COALESCE(latest_count.last_counted_qty, 0)
-    ORDER BY i.name ASC;
+    ORDER BY (COALESCE(latest_count.last_counted_qty, 0) - i.current_quantity) DESC, i.name ASC;
   `;
 
   return attachWarehouseSkuRows(await query(sql, [trimmedWarehouse]));

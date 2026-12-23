@@ -462,6 +462,7 @@ function App() {
   const [recountListOpen, setRecountListOpen] = useState(false)
   const [recountItems, setRecountItems] = useState([])
   const [recountItemsLoading, setRecountItemsLoading] = useState(false)
+  const [recountSort, setRecountSort] = useState('diff')
   const [countListCountedEnabled, setCountListCountedEnabled] = useState(false)
   const [countListUncountedEnabled, setCountListUncountedEnabled] = useState(false)
   const [countListEmployeeUncountedEnabled, setCountListEmployeeUncountedEnabled] = useState(false)
@@ -600,6 +601,8 @@ function App() {
   const recountListScrollRef = useRef(null)
   const recountListScrollTopRef = useRef(0)
   const recountListScrollLockRef = useRef(false)
+  const recountSortRef = useRef('diff')
+  recountSortRef.current = recountSort
   selectedWarehouseRef.current = selectedWarehouse
   warehousesRef.current = warehouses
   currentUserRef.current = currentUser
@@ -2193,6 +2196,26 @@ function App() {
     return Boolean(data.enabled)
   }
 
+  function recountItemDiff(item) {
+    return Number(item?.difference_quantity ?? (Number(item?.last_counted_qty ?? 0) - Number(item?.system_qty ?? item?.current_quantity ?? 0)))
+  }
+
+  function sortRecountItems(items, sortKey = 'diff') {
+    return [...items].sort((left, right) => {
+      if (sortKey === 'name') {
+        return String(left.name || '').localeCompare(String(right.name || ''))
+      }
+      return Math.abs(recountItemDiff(right)) - Math.abs(recountItemDiff(left))
+        || String(left.name || '').localeCompare(String(right.name || ''))
+    })
+  }
+
+  function changeRecountSort(sortKey) {
+    recountSortRef.current = sortKey
+    setRecountSort(sortKey)
+    setRecountItems((current) => sortRecountItems(current, sortKey))
+  }
+
   async function loadRecountItems(warehouseName = selectedWarehouse) {
     const warehouse = String(activeWarehouseFor(currentUser, warehouseName) || '').trim()
     if (!warehouse) {
@@ -2209,11 +2232,7 @@ function App() {
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Unable to load not matching items')
       setRecountListEnabled(Boolean(data.enabled))
-      setRecountItems([...(data.items || [])].sort((left, right) => {
-        const leftDiff = Number(left.difference_quantity ?? (Number(left.last_counted_qty ?? 0) - Number(left.system_qty ?? 0)))
-        const rightDiff = Number(right.difference_quantity ?? (Number(right.last_counted_qty ?? 0) - Number(right.system_qty ?? 0)))
-        return Math.abs(rightDiff) - Math.abs(leftDiff) || String(left.name || '').localeCompare(String(right.name || ''))
-      }))
+      setRecountItems(sortRecountItems(data.items || [], recountSortRef.current))
       if (!data.enabled) setRecountListOpen(false)
     } catch (err) {
       setError(err.message)
@@ -3554,8 +3573,26 @@ function App() {
                             <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-[0.12em] text-slate-500">
                               <tr>
                                 <th className="w-12 px-3 py-2 font-semibold">Done</th>
-                                <th className="px-3 py-2 font-semibold">Item</th>
-                                <th className="px-3 py-2 text-right font-semibold">Diff</th>
+                                <th className="px-3 py-2 font-semibold">
+                                  <button
+                                    type="button"
+                                    onClick={() => changeRecountSort('name')}
+                                    className={`font-semibold uppercase tracking-[0.12em] ${recountSort === 'name' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'}`}
+                                    aria-pressed={recountSort === 'name'}
+                                  >
+                                    Item
+                                  </button>
+                                </th>
+                                <th className="px-3 py-2 text-right font-semibold">
+                                  <button
+                                    type="button"
+                                    onClick={() => changeRecountSort('diff')}
+                                    className={`font-semibold uppercase tracking-[0.12em] ${recountSort === 'diff' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'}`}
+                                    aria-pressed={recountSort === 'diff'}
+                                  >
+                                    Diff
+                                  </button>
+                                </th>
                               </tr>
                             </thead>
                             <tbody>

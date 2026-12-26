@@ -1,14 +1,62 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Boxes, Calendar, Check, ChevronDown, Image, MapPin, PackagePlus, Pencil, Plus, Printer, Search, StickyNote, Trash2, X } from 'lucide-react'
 import { useToast } from './ToastProvider'
 
+const ASSET_COLUMN_WIDTHS_KEY = 'asset-column-widths'
+const DEFAULT_ASSET_COLUMN_WIDTHS = {
+  name: 280,
+  category: 150,
+  quantity: 90,
+  place: 170,
+  purchase: 150,
+  depreciation: 230,
+  addition: 190,
+  purchaseTotal: 150,
+  currentTotal: 150,
+  qr: 72,
+  status: 160,
+  actions: 190,
+}
+
+function loadAssetColumnWidths() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(ASSET_COLUMN_WIDTHS_KEY) || '{}')
+    const widths = { ...DEFAULT_ASSET_COLUMN_WIDTHS }
+    for (const key of Object.keys(DEFAULT_ASSET_COLUMN_WIDTHS)) {
+      const width = Number(saved?.[key])
+      if (Number.isFinite(width)) widths[key] = Math.min(800, Math.max(48, Math.round(width)))
+    }
+    return widths
+  } catch {
+    return { ...DEFAULT_ASSET_COLUMN_WIDTHS }
+  }
+}
+
+function AssetResizableHeader({ width, label, className = '', onResizeStart, children }) {
+  return (
+    <th className={`relative whitespace-nowrap border-b border-slate-200 px-3 py-2 font-semibold ${className}`} style={{ width, minWidth: width, maxWidth: width }}>
+      {children || label}
+      <span
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={`Resize ${label} column`}
+        title="Drag to resize"
+        onPointerDown={onResizeStart}
+        onClick={(event) => event.stopPropagation()}
+        className="absolute inset-y-0 right-0 z-20 w-2 cursor-col-resize touch-none select-none hover:bg-sky-500/80"
+      />
+    </th>
+  )
+}
+
+const ASSET_FIRST_YEAR = 2025
 const ASSET_BASE_YEAR = 2026
 
 function buildAssetYears(maxYear = ASSET_BASE_YEAR) {
   const currentYear = new Date().getFullYear()
   const lastYear = Math.max(ASSET_BASE_YEAR, currentYear + 15, Number(maxYear) || ASSET_BASE_YEAR)
   const years = []
-  for (let year = ASSET_BASE_YEAR; year <= lastYear; year += 1) years.push(year)
+  for (let year = ASSET_FIRST_YEAR; year <= lastYear; year += 1) years.push(year)
   return years
 }
 
@@ -30,8 +78,8 @@ function getAssetValue(asset) {
   return (Number(asset.quantity) || 0) * (Number(asset.purchaseValue) || 0)
 }
 
-function getAssetCurrentValue(asset) {
-  return (Number(asset.quantity) || 0) * (Number(asset.currentValue) || 0)
+function getAssetCurrentValue(asset, additionAmount = asset.additionAmount) {
+  return ((Number(asset.quantity) || 0) * (Number(asset.currentValue) || 0)) + (Number(additionAmount) || 0)
 }
 
 function calculateCurrentValue(purchaseValue, depreciationPercentage) {
@@ -43,7 +91,14 @@ function calculateCurrentValue(purchaseValue, depreciationPercentage) {
 function getDepreciationPercentage(purchaseValue, currentValue) {
   const purchase = Number(purchaseValue) || 0
   if (!purchase) return '0'
-  return String(Number((((purchase - (Number(currentValue) || 0)) / purchase) * 100).toFixed(6)))
+  return String(Number((((purchase - (Number(currentValue) || 0)) / purchase) * 100).toFixed(2)))
+}
+
+function getAssetDepreciationPercentage(asset) {
+  if (asset?.depreciationPercentage !== undefined && asset?.depreciationPercentage !== null && asset?.depreciationPercentage !== '') {
+    return String(Number(asset.depreciationPercentage))
+  }
+  return getDepreciationPercentage(asset?.purchaseValue, asset?.currentValue ?? asset?.purchaseValue)
 }
 
 function escapeHtml(value) {
@@ -83,6 +138,8 @@ function getAssetStatusClasses(status) {
 
 export default function AssetManagement({ apiUrl }) {
   const toast = useToast()
+  const [assetColumnWidths, setAssetColumnWidths] = useState(loadAssetColumnWidths)
+  const assetColumnWidthsRef = useRef(loadAssetColumnWidths())
   const [assets, setAssets] = useState([])
   const [categories, setCategories] = useState([])
   const [places, setPlaces] = useState([])
@@ -102,6 +159,8 @@ export default function AssetManagement({ apiUrl }) {
   const [subplaceDrafts, setSubplaceDrafts] = useState({})
   const [currentValueDrafts, setCurrentValueDrafts] = useState({})
   const [savingCurrentValueId, setSavingCurrentValueId] = useState(null)
+  const [additionDrafts, setAdditionDrafts] = useState({})
+  const [savingAdditionId, setSavingAdditionId] = useState(null)
   const [noteAsset, setNoteAsset] = useState(null)
   const [noteDraft, setNoteDraft] = useState('')
   const [savingNote, setSavingNote] = useState(false)
@@ -246,6 +305,10 @@ export default function AssetManagement({ apiUrl }) {
 
   const totalValue = filteredAssets.reduce((sum, asset) => sum + getAssetValue(asset), 0)
   const totalCurrentValue = filteredAssets.reduce((sum, asset) => sum + getAssetCurrentValue(asset), 0)
+  const totalDepreciationAmount = filteredAssets.reduce((sum, asset) => (
+    sum + getAssetValue(asset) - ((Number(asset.quantity) || 0) * (Number(asset.currentValue) || 0))
+  ), 0)
+  const totalAdditionAmount = filteredAssets.reduce((sum, asset) => sum + (Number(asset.additionAmount) || 0), 0)
   const hasRowFilters = selectedCategoryIds.length > 0 || selectedPlaceIds.length > 0 || selectedSubplaceIds.length > 0
   const selectedFilterLabel = [
     selectedCategoryIds.length
@@ -258,6 +321,40 @@ export default function AssetManagement({ apiUrl }) {
       ? `${selectedSubplaceIds.length} subplace${selectedSubplaceIds.length === 1 ? '' : 's'}`
       : null,
   ].filter(Boolean).join(' · ')
+
+  function startAssetColumnResize(columnKey, event) {
+    event.preventDefault()
+    event.stopPropagation()
+    const startX = event.clientX
+    const startWidth = assetColumnWidthsRef.current[columnKey] || DEFAULT_ASSET_COLUMN_WIDTHS[columnKey] || 80
+    let latestWidth = startWidth
+    const previousCursor = document.body.style.cursor
+    const previousUserSelect = document.body.style.userSelect
+    document.body.style.cursor = 'col-resize'
+    document.body.style.userSelect = 'none'
+
+    function onMove(moveEvent) {
+      latestWidth = Math.min(800, Math.max(48, Math.round(startWidth + (moveEvent.clientX - startX))))
+      setAssetColumnWidths((current) => {
+        const next = { ...current, [columnKey]: latestWidth }
+        assetColumnWidthsRef.current = next
+        return next
+      })
+    }
+
+    function onUp() {
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      document.body.style.cursor = previousCursor
+      document.body.style.userSelect = previousUserSelect
+      const next = { ...assetColumnWidthsRef.current, [columnKey]: latestWidth }
+      assetColumnWidthsRef.current = next
+      localStorage.setItem(ASSET_COLUMN_WIDTHS_KEY, JSON.stringify(next))
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+  }
 
   function toggleCategoryFilter(categoryId) {
     const numericId = Number(categoryId)
@@ -371,7 +468,7 @@ export default function AssetManagement({ apiUrl }) {
       placeId: String(asset.placeId),
       subplaceId: asset.subplaceId ? String(asset.subplaceId) : '',
       purchaseValue: String(asset.purchaseValue),
-      depreciationPercentage: getDepreciationPercentage(asset.purchaseValue, asset.currentValue ?? asset.purchaseValue),
+      depreciationPercentage: getAssetDepreciationPercentage(asset),
       repairStatus: asset.repairStatus || 'En service',
     })
     setError('')
@@ -395,6 +492,7 @@ export default function AssetManagement({ apiUrl }) {
       quantity: Number(form.quantity),
       purchaseValue: Number(form.purchaseValue),
       currentValue: calculateCurrentValue(form.purchaseValue, depreciationPercentage),
+      depreciationPercentage,
       repairStatus: form.repairStatus,
     }
     if (!Number.isFinite(payload.quantity) || payload.quantity < 0
@@ -434,9 +532,40 @@ export default function AssetManagement({ apiUrl }) {
     }
   }
 
+  async function saveAddition(asset) {
+    const enteredAmount = additionDrafts[asset.id] ?? String(asset.additionAmount ?? 0)
+    const additionAmount = enteredAmount === '' ? NaN : Number(enteredAmount)
+    if (!Number.isFinite(additionAmount) || additionAmount < 0) {
+      setError('Addition amount must be a non-negative number.')
+      return
+    }
+
+    setSavingAdditionId(asset.id)
+    setError('')
+    try {
+      const data = await request(`/api/assets/${asset.id}/addition`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ additionAmount }),
+      })
+      setAssets((current) => current.map((item) => (
+        item.id === asset.id ? { ...item, ...data.asset } : item
+      )))
+      setAdditionDrafts((current) => {
+        const next = { ...current }
+        delete next[asset.id]
+        return next
+      })
+    } catch (saveError) {
+      setError(saveError.message || 'Unable to save addition amount')
+    } finally {
+      setSavingAdditionId(null)
+    }
+  }
+
   async function saveCurrentValue(asset) {
     const enteredPercentage = currentValueDrafts[asset.id]
-      ?? getDepreciationPercentage(asset.purchaseValue, asset.currentValue)
+      ?? getAssetDepreciationPercentage(asset)
     const depreciationPercentage = enteredPercentage === '' ? NaN : Number(enteredPercentage)
     if (!Number.isFinite(depreciationPercentage) || depreciationPercentage < 0 || depreciationPercentage > 100) {
       setError('Depreciation must be between 0% and 100%.')
@@ -450,7 +579,7 @@ export default function AssetManagement({ apiUrl }) {
       const data = await request(`/api/assets/${asset.id}/current-value`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ currentValue }),
+        body: JSON.stringify({ currentValue, depreciationPercentage }),
       })
       setAssets((current) => current.map((item) => (
         item.id === asset.id ? { ...item, ...data.asset } : item
@@ -655,7 +784,7 @@ export default function AssetManagement({ apiUrl }) {
 
   return (
     <section className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <div className="summary-card accent-blue border border-slate-200 bg-white p-4">
           <span className="summary-label">Assets</span>
           <strong>{filteredAssets.length}</strong>
@@ -668,15 +797,20 @@ export default function AssetManagement({ apiUrl }) {
           <strong className="text-lg">{formatCurrency(totalValue)}</strong>
           <small>Quantity × purchase value</small>
         </div>
+        <div className="summary-card accent-amber border border-slate-200 bg-white p-4">
+          <span className="summary-label">Total depreciation</span>
+          <strong className="text-lg">{formatCurrency(totalDepreciationAmount)}</strong>
+          <small>Purchase value minus current value</small>
+        </div>
+        <div className="summary-card accent-amber border border-slate-200 bg-white p-4">
+          <span className="summary-label">Total addition</span>
+          <strong className="text-lg">{formatCurrency(totalAdditionAmount)}</strong>
+          <small>Added amounts for this year</small>
+        </div>
         <div className="summary-card accent-sky border border-slate-200 bg-white p-4">
           <span className="summary-label">Total current value</span>
           <strong className="text-lg">{formatCurrency(totalCurrentValue)}</strong>
           <small>Quantity × current value</small>
-        </div>
-        <div className="summary-card accent-amber border border-slate-200 bg-white p-4">
-          <span className="summary-label">Categories / places</span>
-          <strong>{categories.length} / {places.length}</strong>
-          <small>Managed classifications</small>
         </div>
       </div>
 
@@ -883,17 +1017,43 @@ export default function AssetManagement({ apiUrl }) {
           </div>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[880px] border-collapse text-left text-sm">
-            <thead className="bg-slate-50 text-xs uppercase text-slate-500"><tr>{['Asset', 'Category', 'Quantity', 'Place', 'Unit purchase value', 'Depreciation (%)', 'Purchase total', 'Current total', 'QR', 'Status', 'Actions'].map((label) => <th key={label} className="border-b border-slate-200 px-3 py-2 font-semibold">{label}</th>)}</tr></thead>
+          <table
+            className="table-fixed border-collapse text-left text-sm"
+            style={{ width: Object.values(assetColumnWidths).reduce((sum, width) => sum + width, 0) }}
+          >
+            <colgroup>
+              {Object.entries(assetColumnWidths).map(([key, width]) => (
+                <col key={key} style={{ width }} />
+              ))}
+            </colgroup>
+            <thead className="bg-slate-50 text-xs uppercase text-slate-500">
+              <tr>
+                <AssetResizableHeader width={assetColumnWidths.name} label="Asset" onResizeStart={(event) => startAssetColumnResize('name', event)} />
+                <AssetResizableHeader width={assetColumnWidths.category} label="Category" onResizeStart={(event) => startAssetColumnResize('category', event)} />
+                <AssetResizableHeader width={assetColumnWidths.quantity} label="Quantity" onResizeStart={(event) => startAssetColumnResize('quantity', event)} />
+                <AssetResizableHeader width={assetColumnWidths.place} label="Place" onResizeStart={(event) => startAssetColumnResize('place', event)} />
+                <AssetResizableHeader width={assetColumnWidths.purchase} label="Unit purchase value" onResizeStart={(event) => startAssetColumnResize('purchase', event)} />
+                <AssetResizableHeader width={assetColumnWidths.depreciation} label="Depreciation (%)" onResizeStart={(event) => startAssetColumnResize('depreciation', event)} />
+                <AssetResizableHeader width={assetColumnWidths.addition} label="Addition" onResizeStart={(event) => startAssetColumnResize('addition', event)} />
+                <AssetResizableHeader width={assetColumnWidths.purchaseTotal} label="Purchase total" onResizeStart={(event) => startAssetColumnResize('purchaseTotal', event)} />
+                <AssetResizableHeader width={assetColumnWidths.currentTotal} label="Current total" onResizeStart={(event) => startAssetColumnResize('currentTotal', event)} />
+                <AssetResizableHeader width={assetColumnWidths.qr} label="QR" onResizeStart={(event) => startAssetColumnResize('qr', event)} />
+                <AssetResizableHeader width={assetColumnWidths.status} label="Status" onResizeStart={(event) => startAssetColumnResize('status', event)} />
+                <AssetResizableHeader width={assetColumnWidths.actions} label="Actions" onResizeStart={(event) => startAssetColumnResize('actions', event)} />
+              </tr>
+            </thead>
             <tbody>
               {filteredAssets.map((asset) => (
                 <tr key={asset.id} className="border-b border-slate-100 hover:bg-slate-50">
-                  <td className="px-3 py-3"><div className="font-semibold text-slate-900">{asset.name}</div><div className="text-xs text-slate-500">{assetCode(asset)}</div></td>
-                  <td className="px-3 py-3 text-slate-700">{asset.categoryName}</td>
-                  <td className="px-3 py-3 text-slate-700">{Number(asset.quantity).toLocaleString()}</td>
+                  <td className="overflow-hidden px-3 py-3">
+                    <div className="truncate whitespace-nowrap font-semibold text-slate-900" title={asset.name}>{asset.name}</div>
+                    <div className="truncate whitespace-nowrap text-xs text-slate-500" title={assetCode(asset)}>{assetCode(asset)}</div>
+                  </td>
+                  <td className="truncate whitespace-nowrap px-3 py-3 text-slate-700" title={asset.categoryName}>{asset.categoryName}</td>
+                  <td className="whitespace-nowrap px-3 py-3 text-slate-700">{Number(asset.quantity).toLocaleString()}</td>
                   <td className="px-3 py-3 text-slate-700">
-                    <div>{asset.placeName}</div>
-                    {asset.subplaceName ? <div className="text-xs text-slate-500">{asset.subplaceName}</div> : null}
+                    <div className="truncate whitespace-nowrap" title={asset.placeName}>{asset.placeName}</div>
+                    {asset.subplaceName ? <div className="truncate whitespace-nowrap text-xs text-slate-500" title={asset.subplaceName}>{asset.subplaceName}</div> : null}
                   </td>
                   <td className="px-3 py-3 text-slate-700">{formatCurrency(asset.purchaseValue)}</td>
                   <td className="px-3 py-2">
@@ -904,7 +1064,7 @@ export default function AssetManagement({ apiUrl }) {
                         max="100"
                         step="0.01"
                         disabled={ZERO_VALUE_ASSET_STATUSES.has(asset.repairStatus)}
-                        value={currentValueDrafts[asset.id] ?? getDepreciationPercentage(asset.purchaseValue, asset.currentValue ?? asset.purchaseValue)}
+                        value={currentValueDrafts[asset.id] ?? getAssetDepreciationPercentage(asset)}
                         onChange={(event) => setCurrentValueDrafts((current) => ({ ...current, [asset.id]: event.target.value }))}
                         onKeyDown={(event) => {
                           if (event.key === 'Enter') {
@@ -927,10 +1087,39 @@ export default function AssetManagement({ apiUrl }) {
                         <Check className="h-4 w-4" />
                       </button>
                     </div>
-                    <div className="mt-1 text-xs text-slate-500">Current: {formatCurrency(calculateCurrentValue(asset.purchaseValue, currentValueDrafts[asset.id] ?? getDepreciationPercentage(asset.purchaseValue, asset.currentValue ?? asset.purchaseValue)))}</div>
+                    <div className="mt-1 text-xs text-slate-500">Current: {formatCurrency(calculateCurrentValue(asset.purchaseValue, currentValueDrafts[asset.id] ?? getAssetDepreciationPercentage(asset)))}</div>
                   </td>
-                  <td className="px-3 py-3 font-medium text-slate-900">{formatCurrency(getAssetValue(asset))}</td>
-                  <td className="px-3 py-3 font-medium text-slate-900">{formatCurrency(getAssetCurrentValue(asset))}</td>
+                  <td className="px-3 py-2">
+                    <div className="flex min-w-36 items-center gap-1">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={additionDrafts[asset.id] ?? String(asset.additionAmount ?? 0)}
+                        onChange={(event) => setAdditionDrafts((current) => ({ ...current, [asset.id]: event.target.value }))}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') {
+                            event.preventDefault()
+                            saveAddition(asset)
+                          }
+                        }}
+                        aria-label={`Addition amount for ${asset.name}`}
+                        className="w-28 min-w-0 rounded-md border border-slate-300 px-2 py-2 text-sm text-slate-900 outline-none focus:border-sky-600"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => saveAddition(asset)}
+                        disabled={savingAdditionId === asset.id || additionDrafts[asset.id] === undefined}
+                        title="Save addition amount"
+                        aria-label={`Save addition amount for ${asset.name}`}
+                        className="inline-flex h-9 w-9 flex-shrink-0 items-center justify-center border border-sky-200 text-sky-700 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Check className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </td>
+                  <td className="whitespace-nowrap px-3 py-3 font-medium text-slate-900">{formatCurrency(getAssetValue(asset))}</td>
+                  <td className="whitespace-nowrap px-3 py-3 font-medium text-slate-900">{formatCurrency(getAssetCurrentValue(asset, additionDrafts[asset.id] ?? asset.additionAmount))}</td>
                   <td className="px-3 py-3"><button type="button" onClick={() => printAssetQr(asset)} title={`Print QR for ${asset.name}`} aria-label={`Print QR for ${asset.name}`} className="inline-flex h-9 w-9 items-center justify-center border border-slate-200 text-slate-700 hover:bg-slate-100"><Printer className="h-4 w-4" /></button></td>
                   <td className="px-3 py-3">
                     <select
@@ -978,7 +1167,7 @@ export default function AssetManagement({ apiUrl }) {
               ))}
               {!filteredAssets.length && (
                 <tr>
-                  <td colSpan="11" className="px-3 py-10 text-center text-slate-500">
+                  <td colSpan="12" className="px-3 py-10 text-center text-slate-500 whitespace-nowrap">
                     {assets.length
                       ? (hasRowFilters || search.trim()
                         ? 'No assets match the current filters.'

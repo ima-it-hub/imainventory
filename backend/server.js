@@ -744,12 +744,13 @@ app.delete('/api/asset-places/:id', async (req, res) => {
   }
 });
 
+const ASSET_FIRST_YEAR = 2025;
 const ASSET_BASE_YEAR = 2026;
 const ASSET_YEAR_HORIZON = 50;
 
 function parseAssetYear(value, fallback = ASSET_BASE_YEAR) {
   const year = Number(value === undefined || value === null || value === '' ? fallback : value);
-  if (!Number.isInteger(year) || year < ASSET_BASE_YEAR || year > ASSET_BASE_YEAR + ASSET_YEAR_HORIZON) {
+  if (!Number.isInteger(year) || year < ASSET_FIRST_YEAR || year > ASSET_BASE_YEAR + ASSET_YEAR_HORIZON) {
     throw Object.assign(new Error('Choose a valid asset year.'), { status: 400 });
   }
   return year;
@@ -762,7 +763,7 @@ function buildAssetYearList(maxYear = ASSET_BASE_YEAR) {
     Math.max(ASSET_BASE_YEAR, currentYear + 15, Number(maxYear) || ASSET_BASE_YEAR),
   );
   const years = [];
-  for (let year = ASSET_BASE_YEAR; year <= lastYear; year += 1) years.push(year);
+  for (let year = ASSET_FIRST_YEAR; year <= lastYear; year += 1) years.push(year);
   return years;
 }
 
@@ -771,26 +772,56 @@ async function listAssetYears() {
   return buildAssetYearList(rows[0]?.maxYear);
 }
 
+async function copyAssetsToYear(fromYear, toYear) {
+  await query(`
+    INSERT INTO assets (
+      name, category_id, quantity, place_id, subplace_id,
+      purchase_value, current_value, repair_status, notes, addition_amount, depreciation_percentage, year, lineage_id
+    )
+    SELECT
+      src.name, src.category_id, src.quantity, src.place_id, src.subplace_id,
+      CASE WHEN $1::int > $2::int THEN (src.quantity * src.current_value) + COALESCE(src.addition_amount, 0) ELSE src.purchase_value END,
+      src.current_value, src.repair_status, src.notes, 0, src.depreciation_percentage, $1::int, src.lineage_id
+    FROM assets src
+    WHERE src.year = $2::int
+      AND NOT EXISTS (
+        SELECT 1 FROM assets dest
+        WHERE dest.lineage_id = src.lineage_id AND dest.year = $1::int
+      );
+  `, [toYear, fromYear]);
+}
+
 async function ensureAssetYear(year) {
   const targetYear = parseAssetYear(year);
+  await copyAssetsToYear(ASSET_BASE_YEAR, ASSET_FIRST_YEAR);
   for (let nextYear = ASSET_BASE_YEAR + 1; nextYear <= targetYear; nextYear += 1) {
-    await query(`
-      INSERT INTO assets (
-        name, category_id, quantity, place_id, subplace_id,
-        purchase_value, current_value, repair_status, notes, year, lineage_id
-      )
-      SELECT
-        src.name, src.category_id, src.quantity, src.place_id, src.subplace_id,
-        src.purchase_value, src.current_value, src.repair_status, src.notes, $1, src.lineage_id
-      FROM assets src
-      WHERE src.year = $2
-        AND NOT EXISTS (
-          SELECT 1 FROM assets dest
-          WHERE dest.lineage_id = src.lineage_id AND dest.year = $1
-        );
-    `, [nextYear, nextYear - 1]);
+    await copyAssetsToYear(nextYear - 1, nextYear);
   }
+  await syncFollowingPurchaseValues();
   return targetYear;
+}
+
+async function syncFollowingPurchaseValues(lineageId = null, fromYear = null) {
+  const params = [];
+  const filters = [];
+  if (lineageId != null) {
+    params.push(lineageId);
+    filters.push(`prev.lineage_id = $${params.length}`);
+  }
+  if (fromYear != null) {
+    params.push(fromYear);
+    filters.push(`prev.year >= $${params.length}`);
+  }
+  await query(`
+    UPDATE assets AS next
+    SET purchase_value = (prev.quantity * prev.current_value) + COALESCE(prev.addition_amount, 0),
+        updated_at = NOW()
+    FROM assets AS prev
+    WHERE next.lineage_id = prev.lineage_id
+      AND next.year = prev.year + 1
+      ${filters.length ? `AND ${filters.join(' AND ')}` : ''}
+      AND next.purchase_value IS DISTINCT FROM ((prev.quantity * prev.current_value) + COALESCE(prev.addition_amount, 0));
+  `, params);
 }
 
 async function copyAssetForward(sourceId, sourceYear, lineageId) {
@@ -802,11 +833,11 @@ async function copyAssetForward(sourceId, sourceYear, lineageId) {
     await query(`
       INSERT INTO assets (
         name, category_id, quantity, place_id, subplace_id,
-        purchase_value, current_value, repair_status, notes, year, lineage_id
+        purchase_value, current_value, repair_status, notes, addition_amount, depreciation_percentage, year, lineage_id
       )
       SELECT
         src.name, src.category_id, src.quantity, src.place_id, src.subplace_id,
-        src.purchase_value, src.current_value, src.repair_status, src.notes, $1, src.lineage_id
+        (src.quantity * src.current_value) + COALESCE(src.addition_amount, 0), src.current_value, src.repair_status, src.notes, 0, src.depreciation_percentage, $1, src.lineage_id
       FROM assets src
       WHERE src.id = $2
         AND NOT EXISTS (
@@ -815,6 +846,7 @@ async function copyAssetForward(sourceId, sourceYear, lineageId) {
         );
     `, [row.year, sourceId, lineageId]);
   }
+  await syncFollowingPurchaseValues(lineageId, sourceYear);
 }
 
 async function getAssetYearIdentity(id) {
@@ -859,6 +891,8 @@ app.get('/api/assets', async (req, res) => {
         subplace.name AS "subplaceName",
         asset.purchase_value AS "purchaseValue",
         asset.current_value AS "currentValue",
+        asset.depreciation_percentage AS "depreciationPercentage",
+        COALESCE(asset.addition_amount, 0) AS "additionAmount",
         asset.repair_status AS "repairStatus",
         COALESCE(asset.notes, '') AS "notes",
         asset.year,
@@ -885,7 +919,7 @@ app.get('/api/assets', async (req, res) => {
 
 app.post('/api/assets', async (req, res) => {
   try {
-    const { name, categoryId, quantity, placeId, subplaceId, purchaseValue, currentValue, repairStatus, year } = req.body || {};
+    const { name, categoryId, quantity, placeId, subplaceId, purchaseValue, currentValue, depreciationPercentage, repairStatus, year } = req.body || {};
     const cleanName = String(name || '').trim();
     const numericQuantity = Number(quantity);
     const numericPurchaseValue = Number(purchaseValue);
@@ -897,12 +931,16 @@ app.post('/api/assets', async (req, res) => {
     const assetYear = await ensureAssetYear(parseAssetYear(year));
     const normalizedRepairStatus = repairStatus || 'En service';
     const savedCurrentValue = ['Hors service', 'Vendu'].includes(normalizedRepairStatus) ? 0 : numericCurrentValue;
+    const numericDepreciation = depreciationPercentage === undefined || depreciationPercentage === ''
+      ? (numericPurchaseValue > 0 ? Number((((numericPurchaseValue - savedCurrentValue) / numericPurchaseValue) * 100).toFixed(2)) : 0)
+      : Number(depreciationPercentage);
 
     if (!cleanName || !Number.isInteger(numericCategoryId) || numericCategoryId <= 0
       || !Number.isInteger(numericPlaceId) || numericPlaceId <= 0
       || !Number.isFinite(numericQuantity) || numericQuantity < 0
       || !Number.isFinite(numericPurchaseValue) || numericPurchaseValue < 0
       || !Number.isFinite(numericCurrentValue) || numericCurrentValue < 0
+      || !Number.isFinite(numericDepreciation) || numericDepreciation < 0 || numericDepreciation > 100
       || !['En service', 'En panne', 'En maintenance', 'Hors service', 'Vendu'].includes(normalizedRepairStatus)) {
       return res.status(400).json({ error: 'Enter a name, category, place, and valid non-negative quantity and values.' });
     }
@@ -910,10 +948,10 @@ app.post('/api/assets', async (req, res) => {
     const numericSubplaceId = await resolveAssetSubplaceId(numericPlaceId, subplaceId);
 
     const rows = await query(`
-      INSERT INTO assets (name, category_id, quantity, place_id, subplace_id, purchase_value, current_value, repair_status, year)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      INSERT INTO assets (name, category_id, quantity, place_id, subplace_id, purchase_value, current_value, depreciation_percentage, repair_status, year)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
       RETURNING id;
-    `, [cleanName, numericCategoryId, numericQuantity, numericPlaceId, numericSubplaceId, numericPurchaseValue, savedCurrentValue, normalizedRepairStatus, assetYear]);
+    `, [cleanName, numericCategoryId, numericQuantity, numericPlaceId, numericSubplaceId, numericPurchaseValue, savedCurrentValue, numericDepreciation, normalizedRepairStatus, assetYear]);
     const withLineage = await query(`
       UPDATE assets SET lineage_id = id
       WHERE id = $1
@@ -932,7 +970,7 @@ app.post('/api/assets', async (req, res) => {
 
 app.put('/api/assets/:id', async (req, res) => {
   try {
-    const { name, categoryId, quantity, placeId, subplaceId, purchaseValue, currentValue, repairStatus } = req.body || {};
+    const { name, categoryId, quantity, placeId, subplaceId, purchaseValue, currentValue, depreciationPercentage, repairStatus } = req.body || {};
     const cleanName = String(name || '').trim();
     const numericQuantity = Number(quantity);
     const numericPurchaseValue = Number(purchaseValue);
@@ -943,26 +981,37 @@ app.put('/api/assets/:id', async (req, res) => {
     const numericPlaceId = Number(placeId);
     const normalizedRepairStatus = repairStatus || 'En service';
     const savedCurrentValue = ['Hors service', 'Vendu'].includes(normalizedRepairStatus) ? 0 : numericCurrentValue;
+    const numericDepreciation = depreciationPercentage === undefined || depreciationPercentage === ''
+      ? (numericPurchaseValue > 0 ? Number((((numericPurchaseValue - savedCurrentValue) / numericPurchaseValue) * 100).toFixed(2)) : 0)
+      : Number(depreciationPercentage);
 
     if (!cleanName || !Number.isInteger(numericCategoryId) || numericCategoryId <= 0
       || !Number.isInteger(numericPlaceId) || numericPlaceId <= 0
       || !Number.isFinite(numericQuantity) || numericQuantity < 0
       || !Number.isFinite(numericPurchaseValue) || numericPurchaseValue < 0
       || !Number.isFinite(numericCurrentValue) || numericCurrentValue < 0
+      || !Number.isFinite(numericDepreciation) || numericDepreciation < 0 || numericDepreciation > 100
       || !['En service', 'En panne', 'En maintenance', 'Hors service', 'Vendu'].includes(normalizedRepairStatus)) {
       return res.status(400).json({ error: 'Enter a name, category, place, and valid non-negative quantity and values.' });
     }
 
     const numericSubplaceId = await resolveAssetSubplaceId(numericPlaceId, subplaceId);
+    const existing = await query(
+      'SELECT purchase_value AS "purchaseValue", year, lineage_id AS "lineageId" FROM assets WHERE id = $1;',
+      [Number(req.params.id)],
+    );
+    if (!existing[0]) return res.status(404).json({ error: 'Asset not found.' });
     const rows = await updateAssetsFromYear(
       req.params.id,
       `name = $1, category_id = $2, quantity = $3, place_id = $4, subplace_id = $5,
-       purchase_value = $6, current_value = $7, repair_status = $8, updated_at = NOW()`,
-      [cleanName, numericCategoryId, numericQuantity, numericPlaceId, numericSubplaceId, numericPurchaseValue, savedCurrentValue, normalizedRepairStatus],
-      'id, name, category_id AS "categoryId", quantity, place_id AS "placeId", subplace_id AS "subplaceId", purchase_value AS "purchaseValue", current_value AS "currentValue", repair_status AS "repairStatus", year, lineage_id AS "lineageId"',
+       purchase_value = CASE WHEN year = $9 THEN $6 ELSE purchase_value END,
+       current_value = $7, repair_status = $8, depreciation_percentage = $10, updated_at = NOW()`,
+      [cleanName, numericCategoryId, numericQuantity, numericPlaceId, numericSubplaceId, numericPurchaseValue, savedCurrentValue, normalizedRepairStatus, existing[0].year, numericDepreciation],
+      'id, name, category_id AS "categoryId", quantity, place_id AS "placeId", subplace_id AS "subplaceId", purchase_value AS "purchaseValue", current_value AS "currentValue", depreciation_percentage AS "depreciationPercentage", repair_status AS "repairStatus", year, lineage_id AS "lineageId"',
     );
     const asset = pickAssetForId(rows, req.params.id);
     if (!asset) return res.status(404).json({ error: 'Asset not found.' });
+    await syncFollowingPurchaseValues(existing[0].lineageId, existing[0].year);
     res.json({ asset });
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
@@ -990,6 +1039,7 @@ app.patch('/api/assets/:id/repair-status', async (req, res) => {
     );
     const asset = pickAssetForId(rows, req.params.id);
     if (!asset) return res.status(404).json({ error: 'Asset not found.' });
+    await syncFollowingPurchaseValues(asset.lineageId, asset.year);
     res.json({ asset });
   } catch (error) {
     console.error('Asset repair status update failed:', error);
@@ -1000,23 +1050,62 @@ app.patch('/api/assets/:id/repair-status', async (req, res) => {
 app.patch('/api/assets/:id/current-value', async (req, res) => {
   try {
     const currentValue = Number(req.body?.currentValue);
+    const depreciationPercentage = Number(req.body?.depreciationPercentage);
     if (!Number.isFinite(currentValue) || currentValue < 0) {
       return res.status(400).json({ error: 'Current value must be a non-negative number.' });
+    }
+    if (!Number.isFinite(depreciationPercentage) || depreciationPercentage < 0 || depreciationPercentage > 100) {
+      return res.status(400).json({ error: 'Depreciation must be between 0% and 100%.' });
     }
 
     const rows = await updateAssetsFromYear(
       req.params.id,
-      `current_value = CASE WHEN repair_status IN ('Hors service', 'Vendu') THEN 0 ELSE $1 END,
+      `current_value = CASE WHEN repair_status IN ('Hors service', 'Vendu') THEN 0::numeric ELSE $1::numeric END,
+       depreciation_percentage = $2::numeric,
        updated_at = NOW()`,
-      [currentValue],
-      'id, current_value AS "currentValue", repair_status AS "repairStatus", year, lineage_id AS "lineageId"',
+      [currentValue, depreciationPercentage],
+      'id, current_value AS "currentValue", depreciation_percentage AS "depreciationPercentage", repair_status AS "repairStatus", year, lineage_id AS "lineageId"',
     );
     const asset = pickAssetForId(rows, req.params.id);
     if (!asset) return res.status(404).json({ error: 'Asset not found.' });
+    await syncFollowingPurchaseValues(asset.lineageId, asset.year);
     res.json({ asset });
   } catch (error) {
     console.error('Asset current value update failed:', error);
     res.status(500).json({ error: 'Unable to update current value', details: error.message });
+  }
+});
+
+app.patch('/api/assets/:id/addition', async (req, res) => {
+  try {
+    const additionAmount = Number(req.body?.additionAmount);
+    if (!Number.isFinite(additionAmount) || additionAmount < 0) {
+      return res.status(400).json({ error: 'Addition amount must be a non-negative number.' });
+    }
+
+    const existing = await query(
+      `SELECT id, year, lineage_id AS "lineageId", COALESCE(addition_amount, 0) AS "additionAmount"
+       FROM assets WHERE id = $1;`,
+      [Number(req.params.id)],
+    );
+    if (!existing[0]) return res.status(404).json({ error: 'Asset not found.' });
+
+    await query(
+      'UPDATE assets SET addition_amount = $1, updated_at = NOW() WHERE id = $2;',
+      [additionAmount, existing[0].id],
+    );
+    await syncFollowingPurchaseValues(existing[0].lineageId, existing[0].year);
+
+    const rows = await query(
+      `SELECT id, purchase_value AS "purchaseValue", current_value AS "currentValue",
+              COALESCE(addition_amount, 0) AS "additionAmount", year, lineage_id AS "lineageId"
+       FROM assets WHERE id = $1;`,
+      [existing[0].id],
+    );
+    res.json({ asset: rows[0] });
+  } catch (error) {
+    console.error('Asset addition update failed:', error);
+    res.status(500).json({ error: 'Unable to update addition amount', details: error.message });
   }
 });
 

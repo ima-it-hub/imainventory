@@ -524,6 +524,22 @@ async function initializeDatabase() {
   `);
   await query(`
     ALTER TABLE assets
+    ADD COLUMN IF NOT EXISTS addition_amount NUMERIC(14,2) NOT NULL DEFAULT 0;
+  `);
+  await query(`
+    ALTER TABLE assets
+    ADD COLUMN IF NOT EXISTS depreciation_percentage NUMERIC(9,6);
+  `);
+  await query(`
+    UPDATE assets
+    SET depreciation_percentage = CASE
+      WHEN purchase_value > 0 THEN ROUND(((purchase_value - current_value) / purchase_value) * 100, 2)
+      ELSE 0
+    END
+    WHERE depreciation_percentage IS NULL;
+  `);
+  await query(`
+    ALTER TABLE assets
     ADD COLUMN IF NOT EXISTS year INTEGER NOT NULL DEFAULT 2026;
   `);
   await query(`
